@@ -187,7 +187,13 @@ private fun CashAuditTab(
   val df = config.dateFormatPattern
   val canWrite = state.licenseStatus.canWrite
 
-  val snapshot = remember(state.sales, state.purchases, state.expenses, state.cashMovements) {
+  val snapshot = remember(
+    state.sales,
+    state.purchases,
+    state.expenses,
+    state.cashMovements,
+    state.config?.initialCashBalanceCents,
+  ) {
     onComputeCashSnapshot()
   }
   val activeDenoms = remember(state.cashDenominations, curCode) {

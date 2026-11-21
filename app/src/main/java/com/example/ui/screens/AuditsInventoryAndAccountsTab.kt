@@ -46,6 +46,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -381,6 +382,7 @@ fun PaymentAccountsTab(
   }
 
   if (showCreateDialog || editingAccount != null) {
+    key(editingAccount?.id ?: 0L) {
     PaymentAccountFormDialog(
       existing = editingAccount,
       defaultCurrency = state.config?.currencyCode ?: "CUP",
@@ -408,6 +410,7 @@ fun PaymentAccountsTab(
         }
       },
     )
+    }
   }
 }
 

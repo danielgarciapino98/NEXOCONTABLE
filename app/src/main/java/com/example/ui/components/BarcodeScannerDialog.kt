@@ -1,4 +1,4 @@
-﻿package com.example.ui.components
+package com.example.ui.components
 
 import android.Manifest
 import android.content.pm.PackageManager
@@ -56,6 +56,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -108,7 +109,7 @@ private val BARCODE_FORMATS = intArrayOf(
 
 @Composable
 fun BarcodeScannerDialog(
-  title: String = "Escanear CÃ³digo de Barras / QR",
+  title: String = "Escanear Código de Barras / QR",
   onDismiss: () -> Unit,
   onCodeScanned: (String) -> Unit,
   continuousPosMode: Boolean = false,
@@ -130,6 +131,7 @@ fun BarcodeScannerDialog(
   var manualCode by remember { mutableStateOf("") }
   var cameraError by remember { mutableStateOf<String?>(null) }
   var torchEnabled by remember { mutableStateOf(false) }
+  var zoomRatio by remember { mutableFloatStateOf(1f) }
 
   var lastScannedCode by remember { mutableStateOf<String?>(null) }
   var flashTick by remember { mutableIntStateOf(0) }
@@ -224,6 +226,7 @@ fun BarcodeScannerDialog(
             MlKitCameraView(
               continuousMode = continuousPosMode,
               torchEnabled = torchEnabled,
+              zoomRatio = zoomRatio,
               onScanned = handleDetectedCode,
               onError = { cameraError = it },
             )
@@ -247,11 +250,31 @@ fun BarcodeScannerDialog(
                 )
               }
             }
+            Surface(
+              shape = RoundedCornerShape(18.dp),
+              color = Color.Black.copy(alpha = 0.55f),
+              modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(6.dp),
+            ) {
+              TextButton(
+                onClick = {
+                  zoomRatio = if (zoomRatio >= 2f) 1f else zoomRatio + 0.5f
+                },
+                modifier = Modifier.testTag("scanner_zoom_button"),
+              ) {
+                Text(
+                  text = "Zoom ${zoomRatio.toInt()}x" + if (zoomRatio % 1f != 0f) "" else "",
+                  color = Color.White,
+                  style = MaterialTheme.typography.labelSmall,
+                )
+              }
+            }
           }
           Text(
-            text = "Coloca el cÃ³digo dentro de la retÃ­cula. Toca la pantalla para enfocar. " +
+            text = "Coloca el código dentro de la retícula. Toca la pantalla para enfocar. " +
               "Lee EAN-8/13, UPC-A/E, Code 128/39/93, ITF, Codabar, QR, Data Matrix, PDF417 y Aztec. " +
-              "Funciona 100% sin conexiÃ³n.",
+              "Funciona 100% sin conexión.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
@@ -274,12 +297,12 @@ fun BarcodeScannerDialog(
               )
               Text(
                 text = cameraError
-                  ?: "Se requiere permiso de cÃ¡mara para escanear cÃ³digos automÃ¡ticamente.",
+                  ?: "Se requiere permiso de cámara para escanear códigos automáticamente.",
                 style = MaterialTheme.typography.bodySmall,
               )
               if (!hasPermission) {
                 OutlinedButton(onClick = { permissionLauncher.launch(Manifest.permission.CAMERA) }) {
-                  Text("Conceder permiso de cÃ¡mara")
+                  Text("Conceder permiso de cámara")
                 }
               }
             }
@@ -314,7 +337,7 @@ fun BarcodeScannerDialog(
                       fontWeight = FontWeight.Bold,
                     )
                     Text(
-                      text = "${scannedProduct.code} â€¢ ${Formatters.formatMoney(scannedProduct.salePriceCents, currencySymbol)}",
+                      text = "${scannedProduct.code} �?� ${Formatters.formatMoney(scannedProduct.salePriceCents, currencySymbol)}",
                       style = MaterialTheme.typography.bodySmall,
                     )
                   }
@@ -383,11 +406,11 @@ fun BarcodeScannerDialog(
                     onClick = {
                       val qty = Formatters.parseQuantity(posQtyInput)
                       if (qty == null || qty <= 0.0) {
-                        statusFeedback = "Ingresa una cantidad vÃ¡lida mayor a cero."
+                        statusFeedback = "Ingresa una cantidad válida mayor a cero."
                       } else if (qty > availableRemaining + 0.0001) {
                         statusFeedback = "Supera las existencias disponibles (${Formatters.formatQuantity(availableRemaining)})."
                       } else if (onAddScannedToCart(scannedProduct, qty)) {
-                        statusFeedback = "AÃ±adido: ${Formatters.formatQuantity(qty)}x ${scannedProduct.name}"
+                        statusFeedback = "Añadido: ${Formatters.formatQuantity(qty)}x ${scannedProduct.name}"
                         posQtyInput = "1"
                       }
                     },
@@ -395,7 +418,7 @@ fun BarcodeScannerDialog(
                   ) {
                     Icon(Icons.Outlined.ShoppingCartCheckout, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("AÃ±adir al carrito")
+                    Text("Añadir al carrito")
                   }
                 }
 
@@ -419,12 +442,12 @@ fun BarcodeScannerDialog(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
               ) {
                 Text(
-                  text = "CÃ³digo no encontrado: $codeNow",
+                  text = "Código no encontrado: $codeNow",
                   style = MaterialTheme.typography.titleSmall,
                   fontWeight = FontWeight.Bold,
                 )
                 Text(
-                  text = "Este cÃ³digo aÃºn no estÃ¡ asignado a ningÃºn producto.",
+                  text = "Este código aún no está asignado a ningún producto.",
                   style = MaterialTheme.typography.bodySmall,
                 )
                 Button(
@@ -443,7 +466,7 @@ fun BarcodeScannerDialog(
         OutlinedTextField(
           value = manualCode,
           onValueChange = { manualCode = it },
-          label = { Text("O ingresa el cÃ³digo manualmente") },
+          label = { Text("O ingresa el código manualmente") },
           singleLine = true,
           modifier = Modifier.fillMaxWidth().testTag("scanner_manual_code_input"),
         )
@@ -456,7 +479,7 @@ fun BarcodeScannerDialog(
             },
             modifier = Modifier.fillMaxWidth().testTag("scanner_manual_submit_button"),
           ) {
-            Text(if (continuousPosMode) "Buscar cÃ³digo" else "Usar cÃ³digo", fontWeight = FontWeight.SemiBold)
+            Text(if (continuousPosMode) "Buscar código" else "Usar código", fontWeight = FontWeight.SemiBold)
           }
         }
       }
@@ -496,6 +519,7 @@ private fun ReticleOverlay(isFlashing: Boolean) {
 private fun MlKitCameraView(
   continuousMode: Boolean,
   torchEnabled: Boolean,
+  zoomRatio: Float,
   onScanned: (String) -> Unit,
   onError: (String) -> Unit,
 ) {
@@ -540,6 +564,11 @@ private fun MlKitCameraView(
         runCatching { cam.cameraControl.enableTorch(torchEnabled) }
       }
     }
+  }
+
+  LaunchedEffect(boundCamera, zoomRatio) {
+    val cam = boundCamera ?: return@LaunchedEffect
+    runCatching { cam.cameraControl.setZoomRatio(zoomRatio.coerceIn(1f, 2f)) }
   }
 
   LaunchedEffect(boundCamera) {
@@ -598,7 +627,7 @@ private fun MlKitCameraView(
                   }
                 }
               }
-              .addOnFailureListener { /* frames sin cÃ³digo: se ignoran */ }
+              .addOnFailureListener { /* frames sin código: se ignoran */ }
               .addOnCompleteListener { proxy.close() }
           }
 
@@ -614,7 +643,7 @@ private fun MlKitCameraView(
             runCatching { camera.cameraControl.enableTorch(true) }
           }
         } catch (e: Exception) {
-          onError("No se pudo iniciar la cÃ¡mara: ${e.message ?: "no disponible"}")
+          onError("No se pudo iniciar la cámara: ${e.message ?: "no disponible"}")
         }
       },
       ContextCompat.getMainExecutor(context),

@@ -1,32 +1,29 @@
-# Sistema de licencias por códigos locales (Nexo Contable)
+# Sistema de licencias de Nexo Contable
 
-## Archivo privado del propietario
+## Reserva de códigos
 
-`codigos.txt` contiene 300 líneas con el formato:
+La aplicación incluye una reserva de **300 códigos** embebida en el APK (`EmbeddedLicenseCodes.kt`), ofuscada con XOR+Base64 y cifrada en DataStore con AES/GCM y Android Keystore cuando está disponible.
 
-```
-<n>. <código de 16 caracteres alfanuméricos>
-```
+- El archivo privado `codigos.txt` del propietario **no** se incluye en el repositorio ni se distribuye con la app.
+- Los códigos completos **nunca** se muestran en pantallas, logs, copias de seguridad ni mensajes.
+- No se permite importar archivos de códigos desde la app.
 
-- `<n>` va del 1 al 300, sin saltos ni repetidos.
-- El código tiene exactamente 16 caracteres `[A-Za-z0-9]`.
-- El archivo **no** se incluye en el repositorio ni en el APK, y **no** se envía a servicios externos.
+## Flujo de activación
 
-## Flujo en la app
+1. La licencia tiene un **período de evaluación de 7 días** desde el primer arranque.
+2. Al vencer el trial (o para renovar), la app elige un **número aleatorio** de 1 a 300 que aún no haya sido usado en esa instalación.
+3. La pantalla muestra solo el número, por ejemplo **50**.
+4. El cliente contacta al propietario por WhatsApp (**+53 54344906**) y le indica el número.
+5. El propietario le entrega el código de esa línea de su archivo privado.
+6. El cliente pega el código en la app. La bóveda lo compara con el código cifrado de esa línea y activa la licencia por **un mes calendario**.
 
-1. El administrador importa el archivo desde `Gestión > Licencia` (también disponible en la pantalla de bloqueo).
-2. La app valida las 300 líneas, detecta duplicados, líneas inválidas y números faltantes.
-3. Los códigos se guardan cifrados (AES/GCM con clave de Android Keystore) en `nexo_license_prefs`, separado de la base de datos comercial.
-4. Cada renovación solicita un número aleatorio no usado. La UI muestra solo el número (por ejemplo, `50`), nunca el código.
-5. El propietario copia el código de esa línea de su archivo privado y lo pega en la app.
-6. La app compara el valor pegado con el código cifrado de esa línea; si coincide, activa un mes calendario y marca el número como usado.
-7. Si se renueva antes del vencimiento, el nuevo mes se suma a la fecha vigente. Si ya venció, el mes cuenta desde la renovación.
-8. Si no quedan códigos, se muestra un mensaje claro. Nunca se inventan códigos.
+## Renovación
 
-## Seguridad y límites
+- Si se renueva **antes** del vencimiento, el nuevo mes se suma a la fecha vigente.
+- Si se renueva **después**, el mes cuenta desde la renovación.
+- Cada número solo se puede usar una vez en esa instalación; los usados persisten tras borrar caché o actualizar la app.
+- Si no quedan códigos, la app lo informa claramente y nunca inventa códigos.
 
-- Un número usado no puede repetirse en la misma instalación; reimportar el archivo no reinicia los usados.
-- Los códigos no aparecen en pantallas, mensajes, logs ni copias de seguridad.
-- Borrar la caché de la app no elimina la licencia (DataStore está en almacenamiento interno).
-- **No existe protección global contra el uso del mismo código en dos teléfonos**: no hay servidor de sincronización. La garantía es únicamente local por instalación.
-- El período de evaluación es de 7 días desde el primer arranque.
+## Límites
+
+El sistema funciona sin Internet y no tiene sincronización central. Por tanto, **no puede garantizar** que un mismo código no se use en dos teléfonos distintos. La protección es únicamente local por instalación.
