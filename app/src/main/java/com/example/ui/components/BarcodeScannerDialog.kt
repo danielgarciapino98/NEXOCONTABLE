@@ -1,4 +1,4 @@
-package com.example.ui.components
+﻿package com.example.ui.components
 
 import android.Manifest
 import android.content.pm.PackageManager
@@ -108,7 +108,7 @@ private val BARCODE_FORMATS = intArrayOf(
 
 @Composable
 fun BarcodeScannerDialog(
-  title: String = "Escanear Código de Barras / QR",
+  title: String = "Escanear CÃ³digo de Barras / QR",
   onDismiss: () -> Unit,
   onCodeScanned: (String) -> Unit,
   continuousPosMode: Boolean = false,
@@ -249,9 +249,9 @@ fun BarcodeScannerDialog(
             }
           }
           Text(
-            text = "Coloca el código dentro de la retícula. Toca la pantalla para enfocar. " +
+            text = "Coloca el cÃ³digo dentro de la retÃ­cula. Toca la pantalla para enfocar. " +
               "Lee EAN-8/13, UPC-A/E, Code 128/39/93, ITF, Codabar, QR, Data Matrix, PDF417 y Aztec. " +
-              "Funciona 100% sin conexión.",
+              "Funciona 100% sin conexiÃ³n.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
@@ -274,12 +274,12 @@ fun BarcodeScannerDialog(
               )
               Text(
                 text = cameraError
-                  ?: "Se requiere permiso de cámara para escanear códigos automáticamente.",
+                  ?: "Se requiere permiso de cÃ¡mara para escanear cÃ³digos automÃ¡ticamente.",
                 style = MaterialTheme.typography.bodySmall,
               )
               if (!hasPermission) {
                 OutlinedButton(onClick = { permissionLauncher.launch(Manifest.permission.CAMERA) }) {
-                  Text("Conceder permiso de cámara")
+                  Text("Conceder permiso de cÃ¡mara")
                 }
               }
             }
@@ -314,7 +314,7 @@ fun BarcodeScannerDialog(
                       fontWeight = FontWeight.Bold,
                     )
                     Text(
-                      text = "${scannedProduct.code} • ${Formatters.formatMoney(scannedProduct.salePriceCents, currencySymbol)}",
+                      text = "${scannedProduct.code} â€¢ ${Formatters.formatMoney(scannedProduct.salePriceCents, currencySymbol)}",
                       style = MaterialTheme.typography.bodySmall,
                     )
                   }
@@ -383,11 +383,11 @@ fun BarcodeScannerDialog(
                     onClick = {
                       val qty = Formatters.parseQuantity(posQtyInput)
                       if (qty == null || qty <= 0.0) {
-                        statusFeedback = "Ingresa una cantidad válida mayor a cero."
+                        statusFeedback = "Ingresa una cantidad vÃ¡lida mayor a cero."
                       } else if (qty > availableRemaining + 0.0001) {
                         statusFeedback = "Supera las existencias disponibles (${Formatters.formatQuantity(availableRemaining)})."
                       } else if (onAddScannedToCart(scannedProduct, qty)) {
-                        statusFeedback = "Añadido: ${Formatters.formatQuantity(qty)}x ${scannedProduct.name}"
+                        statusFeedback = "AÃ±adido: ${Formatters.formatQuantity(qty)}x ${scannedProduct.name}"
                         posQtyInput = "1"
                       }
                     },
@@ -395,7 +395,7 @@ fun BarcodeScannerDialog(
                   ) {
                     Icon(Icons.Outlined.ShoppingCartCheckout, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Añadir al carrito")
+                    Text("AÃ±adir al carrito")
                   }
                 }
 
@@ -419,12 +419,12 @@ fun BarcodeScannerDialog(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
               ) {
                 Text(
-                  text = "Código no encontrado: $codeNow",
+                  text = "CÃ³digo no encontrado: $codeNow",
                   style = MaterialTheme.typography.titleSmall,
                   fontWeight = FontWeight.Bold,
                 )
                 Text(
-                  text = "Este código aún no está asignado a ningún producto.",
+                  text = "Este cÃ³digo aÃºn no estÃ¡ asignado a ningÃºn producto.",
                   style = MaterialTheme.typography.bodySmall,
                 )
                 Button(
@@ -443,7 +443,7 @@ fun BarcodeScannerDialog(
         OutlinedTextField(
           value = manualCode,
           onValueChange = { manualCode = it },
-          label = { Text("O ingresa el código manualmente") },
+          label = { Text("O ingresa el cÃ³digo manualmente") },
           singleLine = true,
           modifier = Modifier.fillMaxWidth().testTag("scanner_manual_code_input"),
         )
@@ -456,7 +456,7 @@ fun BarcodeScannerDialog(
             },
             modifier = Modifier.fillMaxWidth().testTag("scanner_manual_submit_button"),
           ) {
-            Text(if (continuousPosMode) "Buscar código" else "Usar código", fontWeight = FontWeight.SemiBold)
+            Text(if (continuousPosMode) "Buscar cÃ³digo" else "Usar cÃ³digo", fontWeight = FontWeight.SemiBold)
           }
         }
       }
@@ -478,17 +478,17 @@ private fun ReticleOverlay(isFlashing: Boolean) {
     val corner = 28.dp.toPx()
     val stroke = Stroke(width = 3.dp.toPx())
     // Esquinas
-    drawLine(color, Offset(0f, corner), Offset(0f, 0f), stroke)
-    drawLine(color, Offset(0f, 0f), Offset(corner, 0f), stroke)
-    drawLine(color, Offset(w - corner, 0f), Offset(w, 0f), stroke)
-    drawLine(color, Offset(w, 0f), Offset(w, corner), stroke)
-    drawLine(color, Offset(0f, h - corner), Offset(0f, h), stroke)
-    drawLine(color, Offset(0f, h), Offset(corner, h), stroke)
-    drawLine(color, Offset(w - corner, h), Offset(w, h), stroke)
-    drawLine(color, Offset(w, h), Offset(w, h - corner), stroke)
+    drawLine(color, Offset(0f, corner), Offset(0f, 0f), stroke.width)
+    drawLine(color, Offset(0f, 0f), Offset(corner, 0f), stroke.width)
+    drawLine(color, Offset(w - corner, 0f), Offset(w, 0f), stroke.width)
+    drawLine(color, Offset(w, 0f), Offset(w, corner), stroke.width)
+    drawLine(color, Offset(0f, h - corner), Offset(0f, h), stroke.width)
+    drawLine(color, Offset(0f, h), Offset(corner, h), stroke.width)
+    drawLine(color, Offset(w - corner, h), Offset(w, h), stroke.width)
+    drawLine(color, Offset(w, h), Offset(w, h - corner), stroke.width)
     // Cruz central
-    drawLine(color, Offset(w / 2f - 16.dp.toPx(), h / 2f), Offset(w / 2f + 16.dp.toPx(), h / 2f), stroke)
-    drawLine(color, Offset(w / 2f, h / 2f - 16.dp.toPx()), Offset(w / 2f, h / 2f + 16.dp.toPx()), stroke)
+    drawLine(color, Offset(w / 2f - 16.dp.toPx(), h / 2f), Offset(w / 2f + 16.dp.toPx(), h / 2f), stroke.width)
+    drawLine(color, Offset(w / 2f, h / 2f - 16.dp.toPx()), Offset(w / 2f, h / 2f + 16.dp.toPx()), stroke.width)
   }
 }
 
@@ -503,7 +503,10 @@ private fun MlKitCameraView(
   val lifecycleOwner = LocalLifecycleOwner.current
   val scanner: BarcodeScanner = remember {
     val options = BarcodeScannerOptions.Builder()
-      .setBarcodeFormats(*BARCODE_FORMATS)
+      .setBarcodeFormats(
+        BARCODE_FORMATS.first(),
+        *BARCODE_FORMATS.copyOfRange(1, BARCODE_FORMATS.size),
+      )
       .build()
     BarcodeScanning.getClient(options)
   }
@@ -595,7 +598,7 @@ private fun MlKitCameraView(
                   }
                 }
               }
-              .addOnFailureListener { /* frames sin código: se ignoran */ }
+              .addOnFailureListener { /* frames sin cÃ³digo: se ignoran */ }
               .addOnCompleteListener { proxy.close() }
           }
 
@@ -611,7 +614,7 @@ private fun MlKitCameraView(
             runCatching { camera.cameraControl.enableTorch(true) }
           }
         } catch (e: Exception) {
-          onError("No se pudo iniciar la cámara: ${e.message ?: "no disponible"}")
+          onError("No se pudo iniciar la cÃ¡mara: ${e.message ?: "no disponible"}")
         }
       },
       ContextCompat.getMainExecutor(context),
@@ -631,3 +634,4 @@ private fun MlKitCameraView(
 
   AndroidView(factory = { previewView }, modifier = Modifier.fillMaxSize())
 }
+
