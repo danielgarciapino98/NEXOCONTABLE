@@ -1,0 +1,518 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Logout
+import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
+import androidx.compose.material.icons.automirrored.outlined.TrendingUp
+import androidx.compose.material.icons.outlined.AccountBalanceWallet
+import androidx.compose.material.icons.outlined.Inventory2
+import androidx.compose.material.icons.outlined.PointOfSale
+import androidx.compose.material.icons.outlined.ShoppingBag
+import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.core.DashboardPeriod
+import com.example.core.Formatters
+import com.example.core.LicenseStatus
+import com.example.ui.AuthGateState
+import com.example.ui.NexoAppState
+import com.example.ui.components.BarChartDatum
+import com.example.ui.components.DonutSegment
+import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.KpiCard
+import com.example.ui.components.LicenseStatusBanner
+import com.example.ui.components.NativeBarChart
+import com.example.ui.components.NativeDonutBreakdownCard
+import com.example.ui.components.NexoLogoImage
+import com.example.ui.components.StatusPill
+import com.example.ui.theme.LocalNexoColors
+
+private data class RecentOperationItem(
+  val title: String,
+  val subtitle: String,
+  val amountFormatted: String,
+  val color: Color,
+  val timestamp: Long,
+)
+
+@Composable
+fun DashboardScreen(
+  state: NexoAppState,
+  period: DashboardPeriod,
+  onSelectPeriod: (DashboardPeriod) -> Unit,
+  onNavigateToLowStock: () -> Unit,
+  onNavigateToReports: () -> Unit,
+  onNavigateToLicense: () -> Unit,
+  onLogout: () -> Unit,
+) {
+  val nexo = LocalNexoColors.current
+  val config = state.config ?: return
+  val sym = config.currencySymbol
+  val df = config.dateFormatPattern
+  val activeUser = (state.authState as? AuthGateState.Authenticated)?.username ?: config.ownerName
+
+  val (fromMs, toMs) = remember(period) { Formatters.rangeForPeriod(period) }
+
+  val periodSales = remember(state.sales, fromMs, toMs) {
+    state.sales.filter { it.sale.timestamp in fromMs..toMs }
+  }
+  val periodPurchases = remember(state.purchases, fromMs, toMs) {
+    state.purchases.filter { it.purchase.purchaseDate in fromMs..toMs }
+  }
+  val periodExpenses = remember(state.expenses, fromMs, toMs) {
+    state.expenses.filter { it.expenseDate in fromMs..toMs }
+  }
+
+  val salesTotal = periodSales.sumOf { it.sale.totalCents }
+  val grossProfit = periodSales.sumOf { it.sale.grossProfitCents }
+  val purchasesTotal = periodPurchases.sumOf { it.purchase.totalCents }
+  val expensesTotal = periodExpenses.sumOf { it.amountCents }
+  val estimatedProfit = grossProfit - expensesTotal
+  val availableCash = state.cashSummary.availableBalanceCents
+  val physicalCash = state.cashSummary.physicalCashBalanceCents
+  val digitalAndBank = state.cashSummary.digitalAndBankBalanceCents
+  val accountsPayableAll = remember(state.purchases) {
+    state.purchases.filter { !it.purchase.isPaid }.sumOf { it.purchase.totalCents }
+  }
+
+  val lowStockProducts = remember(state.products) {
+    state.products.filter { it.stock <= it.minStock }
+  }
+  val inventoryCostTotal = remember(state.products) {
+    state.products.sumOf { (it.stock.coerceAtLeast(0.0) * it.costPriceCents.toDouble()).toLong() }
+  }
+
+  val expensePalette = listOf(
+    nexo.loss,
+    nexo.warning,
+    nexo.mediumBlue,
+    nexo.navy,
+    Color(0xFF7C3AED),
+    Color(0xFF0D9488),
+    Color(0xFF64748B),
+  )
+
+  val expenseSegments = remember(periodExpenses, sym) {
+    periodExpenses.groupBy { it.category }
+      .entries
+      .map { (cat, list) -> cat to list.sumOf { it.amountCents } }
+      .sortedByDescending { it.second }
+      .mapIndexed { idx, (cat, total) ->
+        DonutSegment(
+          label = cat,
+          value = total,
+          color = expensePalette[idx % expensePalette.size],
+          formattedValue = Formatters.formatMoney(total, sym),
+        )
+      }
+  }
+
+  val recentOps = remember(state.sales, state.purchases, state.expenses, sym, df) {
+    val ops = mutableListOf<RecentOperationItem>()
+    state.sales.take(6).forEach { s ->
+      ops.add(
+        RecentOperationItem(
+          title = "Venta ${s.sale.receiptNumber}",
+          subtitle = "${s.items.size} prod. • ${s.sale.paymentMethod} • ${Formatters.formatDateTime(s.sale.timestamp, df)}",
+          amountFormatted = Formatters.formatMoney(s.sale.totalCents, sym, includeSign = true),
+          color = nexo.profit,
+          timestamp = s.sale.timestamp,
+        )
+      )
+    }
+    state.purchases.take(5).forEach { p ->
+      ops.add(
+        RecentOperationItem(
+          title = "Compra ${p.purchase.invoiceNumber}",
+          subtitle = "${p.purchase.supplierName} • ${Formatters.formatDate(p.purchase.purchaseDate, df)}",
+          amountFormatted = "-${Formatters.formatMoney(p.purchase.totalCents, sym)}",
+          color = nexo.mediumBlue,
+          timestamp = p.purchase.createdAt,
+        )
+      )
+    }
+    state.expenses.take(5).forEach { e ->
+      ops.add(
+        RecentOperationItem(
+          title = "Gasto: ${e.concept}",
+          subtitle = "${e.category} • ${Formatters.formatDate(e.expenseDate, df)}",
+          amountFormatted = "-${Formatters.formatMoney(e.amountCents, sym)}",
+          color = nexo.loss,
+          timestamp = e.createdAt,
+        )
+      )
+    }
+    ops.sortedByDescending { it.timestamp }.take(10)
+  }
+
+  LazyColumn(
+    modifier = Modifier.fillMaxSize(),
+    contentPadding = PaddingValues(16.dp),
+    verticalArrangement = Arrangement.spacedBy(14.dp),
+  ) {
+    // Top Brand + Business Header
+    item {
+      Surface(
+        shape = MaterialTheme.shapes.large,
+        color = nexo.navy,
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        Row(
+          modifier = Modifier.padding(16.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          NexoLogoImage(size = 46.dp)
+          Spacer(Modifier.width(12.dp))
+          Column(modifier = Modifier.weight(1f)) {
+            Text(
+              text = config.businessName,
+              style = MaterialTheme.typography.titleLarge,
+              color = Color.White,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+              text = "Sesión: $activeUser • ${config.currencyCode}",
+              style = MaterialTheme.typography.bodySmall,
+              color = Color(0xFFCBD5E1),
+            )
+            Spacer(Modifier.height(4.dp))
+            when (val lic = state.licenseStatus) {
+              is LicenseStatus.Active -> StatusPill(
+                text = "Licencia activa (${lic.daysRemaining}d)",
+                color = Color(0xFF064E3B),
+                containerColor = nexo.profitContainer,
+              )
+              is LicenseStatus.Trial -> StatusPill(
+                text = "Evaluación (${lic.daysRemaining}d)",
+                color = Color(0xFF0D253F),
+                containerColor = Color(0xFFDBEAFE),
+              )
+              is LicenseStatus.Expired -> StatusPill(
+                text = "Licencia vencida",
+                color = nexo.loss,
+                containerColor = nexo.lossContainer,
+              )
+            }
+          }
+          IconButton(
+            onClick = onNavigateToReports,
+            modifier = Modifier.testTag("dashboard_reports_button"),
+          ) {
+            Icon(
+              imageVector = Icons.AutoMirrored.Outlined.ReceiptLong,
+              contentDescription = "Informes y PDF",
+              tint = Color.White,
+            )
+          }
+          IconButton(
+            onClick = onLogout,
+            modifier = Modifier.testTag("dashboard_logout_button"),
+          ) {
+            Icon(
+              imageVector = Icons.AutoMirrored.Outlined.Logout,
+              contentDescription = "Cerrar sesión",
+              tint = Color.White,
+            )
+          }
+        }
+      }
+    }
+
+    item {
+      LicenseStatusBanner(
+        licenseStatus = state.licenseStatus,
+        onNavigateToLicense = onNavigateToLicense,
+      )
+    }
+
+    // Period Filter Chips
+    item {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Text(
+          text = "Resumen:",
+          style = MaterialTheme.typography.titleSmall,
+          color = MaterialTheme.colorScheme.onBackground,
+        )
+        DashboardPeriod.entries.forEach { option ->
+          FilterChip(
+            selected = period == option,
+            onClick = { onSelectPeriod(option) },
+            label = { Text(option.label) },
+            colors = FilterChipDefaults.filterChipColors(
+              selectedContainerColor = nexo.mediumBlue,
+              selectedLabelColor = Color.White,
+            ),
+            modifier = Modifier.testTag("period_chip_${option.name.lowercase()}"),
+          )
+        }
+      }
+    }
+
+    // Main Financial KPIs
+    item {
+      Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+          KpiCard(
+            title = "Ventas (${period.label})",
+            value = Formatters.formatMoney(salesTotal, sym),
+            subtitle = "${periodSales.size} operaciones",
+            icon = Icons.Outlined.PointOfSale,
+            accentColor = nexo.mediumBlue,
+            modifier = Modifier.weight(1f),
+          )
+          KpiCard(
+            title = "Ganancia estimada",
+            value = Formatters.formatMoney(estimatedProfit, sym),
+            subtitle = "Bruta ${Formatters.formatMoney(grossProfit, sym)} - gastos",
+            icon = Icons.AutoMirrored.Outlined.TrendingUp,
+            accentColor = if (estimatedProfit >= 0L) nexo.profit else nexo.loss,
+            modifier = Modifier.weight(1f),
+          )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+          KpiCard(
+            title = "Compras (${period.label})",
+            value = Formatters.formatMoney(purchasesTotal, sym),
+            subtitle = "${periodPurchases.size} registros",
+            icon = Icons.Outlined.ShoppingBag,
+            accentColor = nexo.navy,
+            modifier = Modifier.weight(1f),
+          )
+          KpiCard(
+            title = "Gastos (${period.label})",
+            value = Formatters.formatMoney(expensesTotal, sym),
+            subtitle = "${periodExpenses.size} egresos",
+            icon = Icons.AutoMirrored.Outlined.ReceiptLong,
+            accentColor = nexo.loss,
+            modifier = Modifier.weight(1f),
+          )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+          KpiCard(
+            title = "Dinero disponible",
+            value = Formatters.formatMoney(availableCash, sym),
+            subtitle = "Físico ${Formatters.formatMoney(physicalCash, sym)} • Bancos ${Formatters.formatMoney(digitalAndBank, sym)}",
+            icon = Icons.Outlined.AccountBalanceWallet,
+            accentColor = if (availableCash >= 0L) nexo.profit else nexo.loss,
+            modifier = Modifier.weight(1f).testTag("dashboard_cash_kpi"),
+          )
+          KpiCard(
+            title = "Productos (${state.products.size})",
+            value = Formatters.formatMoney(inventoryCostTotal, sym),
+            subtitle = "${lowStockProducts.size} con poco stock",
+            icon = Icons.Outlined.Inventory2,
+            accentColor = if (lowStockProducts.isNotEmpty()) nexo.warning else nexo.mediumBlue,
+            modifier = Modifier.weight(1f).clickable { onNavigateToLowStock() },
+          )
+        }
+        if (digitalAndBank != 0L || accountsPayableAll > 0L) {
+          Card(
+            shape = MaterialTheme.shapes.small,
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(1.dp, nexo.cardBorder),
+          ) {
+            Row(
+              modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Column(modifier = Modifier.weight(1f)) {
+                Text("Efectivo físico", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                  text = Formatters.formatMoney(physicalCash, sym),
+                  style = MaterialTheme.typography.labelLarge,
+                  fontWeight = FontWeight.Bold,
+                  color = if (physicalCash >= 0L) nexo.profit else nexo.loss,
+                )
+              }
+              Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("Bancos / Transfermóvil", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                  text = Formatters.formatMoney(digitalAndBank, sym),
+                  style = MaterialTheme.typography.labelLarge,
+                  fontWeight = FontWeight.Bold,
+                  color = nexo.mediumBlue,
+                )
+              }
+              if (accountsPayableAll > 0L) {
+                Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.End) {
+                  Text("Por pagar", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                  Text(
+                    text = Formatters.formatMoney(accountsPayableAll, sym),
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = nexo.loss,
+                  )
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // Low Stock Alert Banner
+    if (lowStockProducts.isNotEmpty()) {
+      item {
+        Card(
+          onClick = onNavigateToLowStock,
+          shape = MaterialTheme.shapes.medium,
+          colors = CardDefaults.cardColors(containerColor = nexo.warningContainer),
+          border = BorderStroke(1.dp, nexo.warning.copy(alpha = 0.4f)),
+        ) {
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Icon(Icons.Outlined.WarningAmber, contentDescription = null, tint = nexo.warning)
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+              Text(
+                text = "${lowStockProducts.size} productos con poco inventario",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+              )
+              Text(
+                text = lowStockProducts.take(3).joinToString(", ") { "${it.name} (${Formatters.formatQuantity(it.stock)})" },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+              )
+            }
+          }
+        }
+      }
+    }
+
+    // Native Canvas Charts
+    item {
+      NativeBarChart(
+        title = "Balance Operativo (${period.label})",
+        data = listOf(
+          BarChartDatum("Ventas", salesTotal, nexo.mediumBlue, Formatters.formatMoney(salesTotal, sym)),
+          BarChartDatum("Compras", purchasesTotal, nexo.navy, Formatters.formatMoney(purchasesTotal, sym)),
+          BarChartDatum("Gastos", expensesTotal, nexo.loss, Formatters.formatMoney(expensesTotal, sym)),
+          BarChartDatum(
+            "Ganancia",
+            estimatedProfit.coerceAtLeast(0L),
+            nexo.profit,
+            Formatters.formatMoney(estimatedProfit, sym),
+          ),
+        ),
+      )
+    }
+
+    item {
+      NativeDonutBreakdownCard(
+        title = "Gastos por Categoría (${period.label})",
+        segments = expenseSegments,
+      )
+    }
+
+    // Recent Operations
+    item {
+      Text(
+        text = "Últimas Operaciones",
+        style = MaterialTheme.typography.titleMedium,
+        color = MaterialTheme.colorScheme.onBackground,
+      )
+    }
+
+    if (recentOps.isEmpty()) {
+      item {
+        EmptyStateCard(
+          icon = Icons.AutoMirrored.Outlined.ReceiptLong,
+          title = "Sin operaciones aún",
+          description = "Agrega productos en Inventario y registra tu primera venta, compra o gasto.",
+        )
+      }
+    } else {
+      items(recentOps) { op ->
+        Card(
+          shape = MaterialTheme.shapes.small,
+          colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+          border = BorderStroke(1.dp, nexo.cardBorder),
+        ) {
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Column(modifier = Modifier.weight(1f)) {
+              Text(
+                text = op.title,
+                style = MaterialTheme.typography.titleSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+              Text(
+                text = op.subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+            }
+            Spacer(Modifier.width(8.dp))
+            Text(
+              text = op.amountFormatted,
+              style = MaterialTheme.typography.titleSmall,
+              fontWeight = FontWeight.Bold,
+              color = op.color,
+            )
+          }
+        }
+      }
+    }
+
+    item {
+      HorizontalDivider(modifier = Modifier.padding(top = 6.dp))
+      Text(
+        text = "Herramienta de control interno administrativo. No constituye un sistema de contabilidad fiscal oficial.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(top = 6.dp, bottom = 12.dp),
+      )
+    }
+  }
+}

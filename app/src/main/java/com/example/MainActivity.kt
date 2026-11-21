@@ -1,0 +1,415 @@
+package com.example
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountBalanceWallet
+import androidx.compose.material.icons.filled.Assessment
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Inventory2
+import androidx.compose.material.icons.filled.PointOfSale
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.outlined.AccountBalanceWallet
+import androidx.compose.material.icons.outlined.Assessment
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Inventory2
+import androidx.compose.material.icons.outlined.PointOfSale
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavDestination.Companion.hierarchy
+import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import com.example.core.LicenseStatus
+import com.example.ui.AuthGateState
+import com.example.ui.NexoViewModel
+import com.example.ui.screens.AuditsScreen
+import com.example.ui.screens.AuthScreen
+import com.example.ui.screens.DashboardScreen
+import com.example.ui.screens.FinanceScreen
+import com.example.ui.screens.InventoryScreen
+import com.example.ui.screens.LicenseGateScreen
+import com.example.ui.screens.ManagementScreen
+import com.example.ui.screens.ReportsScreen
+import com.example.ui.screens.SalesScreen
+import com.example.ui.theme.NexoContableTheme
+import kotlinx.coroutines.flow.collectLatest
+
+object NexoRoutes {
+  const val DASHBOARD = "dashboard"
+  const val SALES = "sales"
+  const val INVENTORY = "inventory"
+  const val FINANCE = "finance"
+  const val REPORTS = "reports"
+  const val MANAGEMENT = "management"
+  const val AUDITS = "audits"
+}
+
+private data class NavItem(
+  val route: String,
+  val label: String,
+  val selectedIcon: ImageVector,
+  val unselectedIcon: ImageVector,
+  val testTag: String,
+)
+
+private val NAV_ITEMS = listOf(
+  NavItem(NexoRoutes.DASHBOARD, "Inicio", Icons.Filled.Home, Icons.Outlined.Home, "nav_dashboard"),
+  NavItem(NexoRoutes.SALES, "Ventas", Icons.Filled.PointOfSale, Icons.Outlined.PointOfSale, "nav_sales"),
+  NavItem(NexoRoutes.INVENTORY, "Inventario", Icons.Filled.Inventory2, Icons.Outlined.Inventory2, "nav_inventory"),
+  NavItem(NexoRoutes.FINANCE, "Finanzas", Icons.Filled.AccountBalanceWallet, Icons.Outlined.AccountBalanceWallet, "nav_finance"),
+  NavItem(NexoRoutes.REPORTS, "Informes", Icons.Filled.Assessment, Icons.Outlined.Assessment, "nav_reports"),
+  NavItem(NexoRoutes.MANAGEMENT, "Gestión", Icons.Filled.Settings, Icons.Outlined.Settings, "nav_management"),
+)
+
+class MainActivity : ComponentActivity() {
+  override fun onCreate(savedInstanceState: Bundle?) {
+    super.onCreate(savedInstanceState)
+    enableEdgeToEdge()
+    val container = (application as NexoApplication).container
+
+    setContent {
+      NexoContableTheme {
+        val viewModel: NexoViewModel = viewModel(factory = NexoViewModel.factory(container))
+        NexoContableRoot(viewModel = viewModel)
+      }
+    }
+  }
+}
+
+@Composable
+fun NexoContableRoot(viewModel: NexoViewModel) {
+  val state by viewModel.appState.collectAsStateWithLifecycle()
+  val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
+  val period by viewModel.dashboardPeriod.collectAsStateWithLifecycle()
+  val saleCart by viewModel.saleCart.collectAsStateWithLifecycle()
+  val purchaseCart by viewModel.purchaseCart.collectAsStateWithLifecycle()
+  val lastCompletedSale by viewModel.lastCompletedSale.collectAsStateWithLifecycle()
+  val pendingBackupPreview by viewModel.pendingBackupPreview.collectAsStateWithLifecycle()
+  val licenseReserve by viewModel.licenseReserve.collectAsStateWithLifecycle()
+
+  val snackbarHostState = remember { SnackbarHostState() }
+  var readOnlyBypassExpiredGate by remember { mutableStateOf(false) }
+
+  LaunchedEffect(state.licenseStatus.canWrite) {
+    if (state.licenseStatus.canWrite) {
+      readOnlyBypassExpiredGate = false
+    }
+  }
+
+  LaunchedEffect(Unit) {
+    viewModel.messages.collectLatest { msg ->
+      snackbarHostState.showSnackbar(msg)
+    }
+  }
+
+  when (val auth = state.authState) {
+    AuthGateState.Loading -> {
+      Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        CircularProgressIndicator()
+      }
+    }
+
+    AuthGateState.NeedsSetup, is AuthGateState.NeedsLogin -> {
+      Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        contentWindowInsets = WindowInsets.safeDrawing,
+      ) { innerPadding ->
+        Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+          AuthScreen(
+            authState = auth,
+            isBusy = isBusy,
+            onSetupBusiness = viewModel::setupBusiness,
+            onLogin = viewModel::login,
+          )
+        }
+      }
+    }
+
+    is AuthGateState.Authenticated -> {
+      val expiredLicense = state.licenseStatus as? LicenseStatus.Expired
+      if (expiredLicense != null && !readOnlyBypassExpiredGate) {
+        Scaffold(
+          snackbarHost = { SnackbarHost(snackbarHostState) },
+          contentWindowInsets = WindowInsets.safeDrawing,
+        ) { innerPadding ->
+          Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+            LicenseGateScreen(
+              state = state,
+              expiredStatus = expiredLicense,
+              isBusy = isBusy,
+              reserve = licenseReserve,
+              onImportLicenseCodes = viewModel::importLicenseCodes,
+              onRequestLicenseCode = viewModel::requestLicenseCode,
+              onActivateLicenseCode = viewModel::activateLicenseCode,
+              onContinueReadOnly = { readOnlyBypassExpiredGate = true },
+            )
+          }
+        }
+      } else {
+        val navController = rememberNavController()
+        val backStackEntry by navController.currentBackStackEntryAsState()
+        val currentDestination = backStackEntry?.destination
+        val isAuditsRoute = currentDestination?.route == NexoRoutes.AUDITS
+
+        var inventoryLowStockFilter by remember { mutableStateOf(false) }
+        var managementSubTab by remember { mutableIntStateOf(0) }
+        var auditsInitialTab by remember { mutableIntStateOf(0) }
+        var externalNewProductCode by remember { mutableStateOf<String?>(null) }
+
+        val navigateSingleTop: (String) -> Unit = { route ->
+          navController.navigate(route) {
+            popUpTo(navController.graph.findStartDestination().id) {
+              saveState = true
+            }
+            launchSingleTop = true
+            restoreState = true
+          }
+        }
+
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+          val useRail = maxWidth >= 600.dp
+
+          Scaffold(
+            snackbarHost = { SnackbarHost(snackbarHostState) },
+            contentWindowInsets = WindowInsets.safeDrawing,
+            bottomBar = {
+              if (!useRail && !isAuditsRoute) {
+                NavigationBar {
+                  val bottomItems = NAV_ITEMS.filterNot { it.route == NexoRoutes.REPORTS }
+                  bottomItems.forEach { item ->
+                    val selected = currentDestination?.hierarchy?.any {
+                      it.route == item.route || (item.route == NexoRoutes.MANAGEMENT && currentDestination.route == NexoRoutes.REPORTS)
+                    } == true
+                    NavigationBarItem(
+                      selected = selected,
+                      onClick = {
+                        if (item.route == NexoRoutes.INVENTORY) inventoryLowStockFilter = false
+                        navigateSingleTop(item.route)
+                      },
+                      icon = {
+                        Icon(
+                          if (selected) item.selectedIcon else item.unselectedIcon,
+                          contentDescription = item.label,
+                        )
+                      },
+                      label = { Text(item.label, maxLines = 1) },
+                      modifier = Modifier.testTag(item.testTag),
+                    )
+                  }
+                }
+              }
+            },
+          ) { innerPadding ->
+            Row(
+              modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+            ) {
+              if (useRail && !isAuditsRoute) {
+                NavigationRail {
+                  NAV_ITEMS.forEach { item ->
+                    val selected = currentDestination?.hierarchy?.any { it.route == item.route } == true
+                    NavigationRailItem(
+                      selected = selected,
+                      onClick = {
+                        if (item.route == NexoRoutes.INVENTORY) inventoryLowStockFilter = false
+                        navigateSingleTop(item.route)
+                      },
+                      icon = {
+                        Icon(
+                          if (selected) item.selectedIcon else item.unselectedIcon,
+                          contentDescription = item.label,
+                        )
+                      },
+                      label = { Text(item.label) },
+                      modifier = Modifier.testTag(item.testTag),
+                    )
+                  }
+                }
+              }
+
+              NavHost(
+                navController = navController,
+                startDestination = NexoRoutes.DASHBOARD,
+                modifier = Modifier.weight(1f).fillMaxSize(),
+              ) {
+                composable(NexoRoutes.DASHBOARD) {
+                  DashboardScreen(
+                    state = state,
+                    period = period,
+                    onSelectPeriod = viewModel::setDashboardPeriod,
+                    onNavigateToLowStock = {
+                      inventoryLowStockFilter = true
+                      navigateSingleTop(NexoRoutes.INVENTORY)
+                    },
+                    onNavigateToReports = {
+                      navigateSingleTop(NexoRoutes.REPORTS)
+                    },
+                    onNavigateToLicense = {
+                      managementSubTab = 1
+                      navigateSingleTop(NexoRoutes.MANAGEMENT)
+                    },
+                    onLogout = {
+                      readOnlyBypassExpiredGate = false
+                      viewModel.logout()
+                    },
+                  )
+                }
+
+                composable(NexoRoutes.SALES) {
+                  SalesScreen(
+                    state = state,
+                    cart = saleCart,
+                    lastCompletedSale = lastCompletedSale,
+                    isBusy = isBusy,
+                    onAddToCart = { product -> viewModel.addToSaleCart(product) },
+                    onAddToCartWithQty = { product, qty -> viewModel.addToSaleCart(product, qty) },
+                    onUpdateCartQty = viewModel::updateSaleCartQty,
+                    onRemoveFromCart = viewModel::removeFromSaleCart,
+                    onClearCart = viewModel::clearSaleCart,
+                    onConfirmSale = viewModel::confirmSale,
+                    onOpenReceipt = viewModel::openReceipt,
+                    onDismissReceipt = viewModel::dismissReceiptDialog,
+                    onShareReceiptPdf = viewModel::shareReceiptPdf,
+                    onPrintReceiptPdf = viewModel::printReceiptPdf,
+                    onBarcodeNotFoundCreateProduct = { code ->
+                      externalNewProductCode = code
+                      inventoryLowStockFilter = false
+                      navigateSingleTop(NexoRoutes.INVENTORY)
+                    },
+                    onMessage = viewModel::notifyMessage,
+                  )
+                }
+
+                composable(NexoRoutes.INVENTORY) {
+                  InventoryScreen(
+                    state = state,
+                    isBusy = isBusy,
+                    initialLowStockOnly = inventoryLowStockFilter,
+                    externalNewProductCode = externalNewProductCode,
+                    onClearExternalNewProductCode = { externalNewProductCode = null },
+                    onCreateTempCameraUri = viewModel::createTempCameraUri,
+                    onSaveProductImageUri = viewModel::saveProductImageFromUri,
+                    onSaveProductImageFile = viewModel::saveProductImageFromFile,
+                    onSaveProduct = viewModel::saveProduct,
+                    onRecordMovement = viewModel::recordInventoryMovement,
+                    onVerifyAdminPassword = viewModel::verifyAdminPassword,
+                  )
+                }
+
+                composable(NexoRoutes.FINANCE) {
+                  FinanceScreen(
+                    state = state,
+                    purchaseCart = purchaseCart,
+                    isBusy = isBusy,
+                    onAddToPurchaseCart = viewModel::addToPurchaseCart,
+                    onRemoveFromPurchaseCart = viewModel::removeFromPurchaseCart,
+                    onConfirmPurchase = viewModel::confirmPurchase,
+                    onMarkPurchasePaid = viewModel::markPurchaseAsPaid,
+                    onRecordExpense = viewModel::recordExpense,
+                    onRecordManualCash = viewModel::recordManualCashMovement,
+                    onUpdateOpeningCash = viewModel::updateOpeningCashBalance,
+                    onVerifyAdminPassword = viewModel::verifyAdminPassword,
+                    onOpenAudits = { tab ->
+                      auditsInitialTab = tab
+                      navController.navigate(NexoRoutes.AUDITS)
+                    },
+                  )
+                }
+
+                composable(NexoRoutes.REPORTS) {
+                  ReportsScreen(
+                    state = state,
+                    isBusy = isBusy,
+                    buildPayload = viewModel::buildReportPayload,
+                    onSharePdf = viewModel::shareReportPdf,
+                    onSavePdfToUri = viewModel::saveReportPdfToUri,
+                    onPrintPdf = viewModel::printReportPdf,
+                  )
+                }
+
+                composable(NexoRoutes.MANAGEMENT) {
+                  ManagementScreen(
+                    state = state,
+                    isBusy = isBusy,
+                    initialSubTab = managementSubTab,
+                    pendingBackupPreview = pendingBackupPreview,
+                    onOpenReports = { navController.navigate(NexoRoutes.REPORTS) },
+                    onExportBackup = viewModel::exportBackupToUri,
+                    onInspectBackup = viewModel::inspectBackupUri,
+                    onCancelBackupRestore = viewModel::cancelBackupRestore,
+                    onConfirmBackupRestore = viewModel::confirmBackupRestore,
+                    reserve = licenseReserve,
+                    onImportLicenseCodes = viewModel::importLicenseCodes,
+                    onRequestLicenseCode = viewModel::requestLicenseCode,
+                    onActivateLicenseCode = viewModel::activateLicenseCode,
+                    onSaveSettings = viewModel::updateBusinessSettings,
+                    onChangePassword = viewModel::changePassword,
+                    onVerifyAdminPassword = viewModel::verifyAdminPassword,
+                    onLogout = {
+                      readOnlyBypassExpiredGate = false
+                      viewModel.logout()
+                    },
+                  )
+                }
+
+                composable(NexoRoutes.AUDITS) {
+                  AuditsScreen(
+                    state = state,
+                    isBusy = isBusy,
+                    initialTab = auditsInitialTab,
+                    onBack = { navController.popBackStack() },
+                    onComputeCashSnapshot = viewModel::computeCashAuditSnapshot,
+                    onSaveCashDenomination = viewModel::saveCashDenomination,
+                    onDeleteCashDenomination = viewModel::deleteCashDenomination,
+                    onSaveCashAudit = viewModel::saveCashAudit,
+                    onBuildInventoryAuditDraft = viewModel::buildInventoryAuditDraft,
+                    onSaveInventoryAudit = viewModel::saveInventoryAudit,
+                    onSaveQrImageUri = viewModel::saveQrImageFromUri,
+                    onSavePaymentAccount = viewModel::savePaymentAccount,
+                    onDeletePaymentAccount = viewModel::deletePaymentAccount,
+                  )
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

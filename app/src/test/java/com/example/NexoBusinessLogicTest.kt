@@ -1,0 +1,863 @@
+package com.example
+
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.pdf.PdfDocument
+import android.net.Uri
+import android.util.Base64
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import com.example.core.DEFAULT_CUP_DENOMINATIONS
+import com.example.core.Formatters
+import com.example.core.LicenseContract
+import com.example.core.LicenseStatus
+import com.example.core.LicenseValidationResult
+import com.example.core.LicenseVerifier
+import com.example.core.LocalImageStore
+import com.example.data.backup.BackupManager
+import com.example.data.local.ExpenseCategory
+import com.example.data.local.MovementType
+import com.example.data.local.NexoDatabase
+import com.example.data.local.PaymentMethod
+import com.example.data.local.SessionPreferences
+import com.example.data.pdf.PdfGenerator
+import com.example.data.pdf.ReportType
+import com.example.data.repository.NexoRepository
+import com.example.data.repository.PurchaseCartLine
+import com.example.data.repository.SaleCartLine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
+import org.robolectric.shadow.api.Shadow
+import java.io.File
+import java.io.FileOutputStream
+import java.io.OutputStream
+import java.nio.charset.StandardCharsets
+import java.security.KeyPairGenerator
+import java.security.PrivateKey
+import java.security.Signature
+import java.security.spec.ECGenParameterSpec
+
+@Implements(PdfDocument.Page::class)
+class TestShadowPdfDocumentPage {
+  private val canvas = Canvas()
+
+  @Implementation
+  fun getCanvas(): Canvas = canvas
+}
+
+@Implements(PdfDocument::class)
+class TestShadowPdfDocument {
+  private var pagesCount = 0
+  private var closed = false
+
+  @Implementation
+  fun __constructor__() {
+    closed = false
+    pagesCount = 0
+  }
+
+  @Implementation
+  fun startPage(pageInfo: PdfDocument.PageInfo): PdfDocument.Page {
+    check(!closed) { "document is closed" }
+    pagesCount++
+    return Shadow.newInstanceOf(PdfDocument.Page::class.java)
+  }
+
+  @Implementation
+  fun finishPage(page: PdfDocument.Page) {
+    // No-op in JVM test shadow
+  }
+
+  @Implementation
+  fun writeTo(out: OutputStream) {
+    check(!closed) { "document is closed" }
+    out.write("%PDF-1.4\n%NexoTestPages=$pagesCount\n%%EOF\n".toByteArray(StandardCharsets.UTF_8))
+  }
+
+  @Implementation
+  fun close() {
+    closed = true
+  }
+}
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36], shadows = [TestShadowPdfDocument::class, TestShadowPdfDocumentPage::class])
+class NexoBusinessLogicTest {
+
+  private lateinit var context: Context
+  private lateinit var db: NexoDatabase
+  private lateinit var imageStore: LocalImageStore
+  private lateinit var repository: NexoRepository
+  private lateinit var backupManager: BackupManager
+  private lateinit var pdfGenerator: PdfGenerator
+
+  @Before
+  fun setUp() {
+    context = ApplicationProvider.getApplicationContext()
+    db = Room.inMemoryDatabaseBuilder(context, NexoDatabase::class.java)
+      .allowMainThreadQueries()
+      .build()
+    imageStore = LocalImageStore(context)
+    val prefs = SessionPreferences(context)
+    repository = NexoRepository(db, prefs, LicenseVerifier())
+    backupManager = BackupManager(db, imageStore)
+    pdfGenerator = PdfGenerator(context)
+  }
+
+  @After
+  fun tearDown() {
+    db.close()
+  }
+
+  private fun createSampleJpgFile(name: String): File {
+    val file = File(context.cacheDir, name)
+    val bmp = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888)
+    bmp.eraseColor(android.graphics.Color.rgb(13, 37, 63))
+    FileOutputStream(file).use { out ->
+      bmp.compress(Bitmap.CompressFormat.JPEG, 90, out)
+    }
+    bmp.recycle()
+    return file
+  }
+
+  private fun signLicensePayload(privateKey: PrivateKey, json: JSONObject): String {
+    val payloadBytes = json.toString().toByteArray(StandardCharsets.UTF_8)
+    val signer = Signature.getInstance("SHA256withECDSA")
+    signer.initSign(privateKey)
+    signer.update(payloadBytes)
+    val sigBytes = signer.sign()
+    val pB64 = Base64.encodeToString(payloadBytes, Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)
+    val sB64 = Base64.encodeToString(sigBytes, Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)
+    return "${LicenseContract.TOKEN_PREFIX}.$pB64.$sB64"
+  }
+
+  @Test
+  fun `password is hashed with PBKDF2 and local login verifies credentials`() = runBlocking {
+    val setup = repository.setupBusinessAndAdmin(
+      businessName = "Comercial Sol",
+      ownerName = "Carlos Ruiz",
+      username = "admin",
+      password = "miPinSecreto99",
+      currencyCode = "CUP",
+      currencySymbol = "CUP ",
+      initialCashCents = 50_000L,
+    )
+    assertTrue(setup.isSuccess)
+
+    val storedUser = db.userAccountDao().findByUsername("admin")!!
+    assertNotEquals("miPinSecreto99", storedUser.passwordHash)
+    assertTrue(storedUser.passwordHash.isNotBlank())
+    assertTrue(storedUser.passwordSalt.isNotBlank())
+
+    assertTrue(repository.login("admin", "miPinSecreto99").isSuccess)
+    assertTrue(repository.login("admin", "incorrecto").isFailure)
+  }
+
+  @Test
+  fun `CUP currency formatting, seed denominations, and currency switch preserve historical sale currency`() = runBlocking {
+    repository.setupBusinessAndAdmin(
+      businessName = "Bodega La Habana",
+      ownerName = "Marcos Díaz",
+      username = "admin",
+      password = "1234",
+      currencyCode = "CUP",
+      currencySymbol = "CUP ",
+      initialCashCents = 500_000L,
+    ).getOrThrow()
+
+    assertEquals("CUP 1,250.50", Formatters.formatMoney(125_050L, "CUP "))
+    // Initial cash > 0 creates OPENING movement
+    assertTrue(repository.hasAnyMovements())
+
+    val denoms = repository.cashDenominationsFlow.first()
+    assertEquals(DEFAULT_CUP_DENOMINATIONS.size, denoms.size)
+
+    val product = repository.saveProduct(
+      existingId = null,
+      code = "7501055300001",
+      name = "Arroz Criollo 1kg",
+      description = "Paquete sellado",
+      category = "Alimentos",
+      costPriceCents = 18_000L,
+      salePriceCents = 25_000L,
+      initialStock = 10.0,
+      minStock = 2.0,
+      performedBy = "admin",
+    ).getOrThrow()
+
+    val cupSale = repository.confirmSale(
+      lines = listOf(SaleCartLine(product.id, 2.0)),
+      discountCents = 0L,
+      paymentMethod = PaymentMethod.CASH,
+      amountPaidCents = 50_000L,
+      notes = "",
+      performedBy = "admin",
+      customerName = "Cliente Regular",
+    ).getOrThrow()
+
+    assertEquals("CUP", cupSale.sale.currencyCode)
+    assertEquals("CUP ", cupSale.sale.currencySymbol)
+    assertEquals(50_000L, cupSale.sale.totalCents)
+
+    // Switching currency to USD must NOT alter historical sale amount or stored currency
+    repository.updateBusinessSettings(
+      businessName = "Bodega La Habana",
+      ownerName = "Marcos Díaz",
+      currencyCode = "USD",
+      currencySymbol = "$",
+      dateFormatPattern = "dd/MM/yyyy",
+      reportHeaderInfo = "Tel: 555-0101",
+      reportFooterNote = "Gracias",
+    ).getOrThrow()
+
+    val historicalSale = db.saleDao().getSaleWithItems(cupSale.sale.id)!!
+    assertEquals("CUP", historicalSale.sale.currencyCode)
+    assertEquals("CUP ", historicalSale.sale.currencySymbol)
+    assertEquals(50_000L, historicalSale.sale.totalCents)
+  }
+
+  @Test
+  fun `purchases weighted average cost sales inventory deduction out-of-stock block expenses and reports work end to end`() = runBlocking {
+    repository.setupBusinessAndAdmin(
+      businessName = "Ferretería Norte",
+      ownerName = "Ana Pérez",
+      username = "admin",
+      password = "1234",
+      currencyCode = "USD",
+      currencySymbol = "$",
+      initialCashCents = 100_000L, // $1,000.00
+    ).getOrThrow()
+
+    val product = repository.saveProduct(
+      existingId = null,
+      code = "MART-01",
+      name = "Martillo Acero",
+      description = "Mango fibra",
+      category = "Herramientas",
+      costPriceCents = 1_000L,
+      salePriceCents = 2_500L,
+      initialStock = 10.0,
+      minStock = 3.0,
+      performedBy = "admin",
+    ).getOrThrow()
+
+    // Duplicate barcode/SKU rejected cleanly
+    val dup = repository.saveProduct(
+      existingId = null,
+      code = "mart-01",
+      name = "Duplicado",
+      description = "",
+      category = "Herramientas",
+      costPriceCents = 500L,
+      salePriceCents = 900L,
+      initialStock = 1.0,
+      minStock = 0.0,
+      performedBy = "admin",
+    )
+    assertTrue(dup.isFailure)
+
+    // Purchase 10 more units @ $20.00 -> weighted average cost = $15.00, stock = 20
+    val now = System.currentTimeMillis()
+    repository.confirmPurchase(
+      supplierName = "Distribuidora Alfa",
+      purchaseDate = now,
+      lines = listOf(PurchaseCartLine(product.id, 10.0, 2_000L)),
+      paymentMethod = PaymentMethod.CASH,
+      notes = "Reposición",
+      performedBy = "admin",
+    ).getOrThrow()
+
+    // Credit purchase (Accounts Payable): must NOT deduct cash yet
+    val creditPurchaseId = repository.confirmPurchase(
+      supplierName = "Proveedor Crédito",
+      purchaseDate = now,
+      lines = listOf(PurchaseCartLine(product.id, 5.0, 1_500L)),
+      paymentMethod = PaymentMethod.CREDIT,
+      notes = "A 30 días",
+      performedBy = "admin",
+    ).getOrThrow()
+    assertFalse(db.purchaseDao().getById(creditPurchaseId)!!.isPaid)
+
+    val afterPurchases = db.productDao().getById(product.id)!!
+    assertEquals(25.0, afterPurchases.stock, 0.001)
+    assertEquals(1_500L, afterPurchases.costPriceCents)
+
+    // Sell 25 units -> stock drops to 0.0 (exhausted)
+    val sale = repository.confirmSale(
+      lines = listOf(SaleCartLine(product.id, 25.0)),
+      discountCents = 0L,
+      paymentMethod = PaymentMethod.CASH,
+      amountPaidCents = 65_000L,
+      notes = "",
+      performedBy = "admin",
+      customerName = "Taller Central",
+    ).getOrThrow()
+
+    assertEquals(62_500L, sale.sale.totalCents)
+    assertEquals(37_500L, sale.sale.totalCostCents)
+    assertEquals(25_000L, sale.sale.grossProfitCents)
+    assertEquals(2_500L, sale.sale.changeCents)
+
+    val afterDepletion = db.productDao().getById(product.id)!!
+    assertEquals(0.0, afterDepletion.stock, 0.001)
+    // Exhausted product remains in inventory list
+    assertTrue(repository.productsFlow.first().any { it.id == product.id })
+
+    // Selling an exhausted product (stock == 0) is strictly blocked
+    val sellExhausted = repository.confirmSale(
+      lines = listOf(SaleCartLine(product.id, 1.0)),
+      discountCents = 0L,
+      paymentMethod = PaymentMethod.CASH,
+      amountPaidCents = 5_000L,
+      notes = "",
+      performedBy = "admin",
+    )
+    assertTrue(sellExhausted.isFailure)
+
+    // Negative inventory adjustment blocked unless expressly authorized
+    val unauthorizedNeg = repository.recordInventoryMovement(
+      productId = product.id,
+      type = MovementType.EXIT,
+      quantity = 1.0,
+      reason = "Merma",
+      performedBy = "admin",
+      allowNegativeAuthorized = false,
+    )
+    assertTrue(unauthorizedNeg.isFailure)
+
+    // Record $15.00 electricity expense
+    repository.recordExpense(
+      category = ExpenseCategory.ELECTRICITY,
+      concept = "Recibo luz mensual",
+      amountCents = 1_500L,
+      expenseDate = now,
+      paymentMethod = PaymentMethod.CASH,
+      notes = "",
+      performedBy = "admin",
+    ).getOrThrow()
+
+    // Cash balance: $1000 opening - $200 cash purchase + $625 sale - $15 expense = $1,410.00 (141,000 cents)
+    // Credit purchase of $75 is NOT paid yet so must not double-count or reduce cash!
+    val cashSummary = repository.computeCashSummary(repository.cashMovementsFlow.first())
+    assertEquals(141_000L, cashSummary.availableBalanceCents)
+
+    val config = repository.getBusinessConfig()!!
+    val profitReport = pdfGenerator.buildReportPayload(
+      type = ReportType.PROFIT,
+      config = config,
+      fromMs = now - 60_000L,
+      toMs = now + 60_000L,
+      products = repository.productsFlow.first(),
+      sales = repository.salesFlow.first(),
+      purchases = repository.purchasesFlow.first(),
+      expenses = repository.expensesFlow.first(),
+      movements = repository.movementsFlow.first(),
+      cashMovements = repository.cashMovementsFlow.first(),
+      cashSummaryAllTime = cashSummary,
+    )
+    // Sales $625 - Cost $375 - Expense $15 = Net Operating Profit $235.00
+    assertTrue(profitReport.kpis.any { it.label == "Ganancia Estimada" && it.value == "$235.00" })
+
+    val receiptPdf = pdfGenerator.generateReceiptPdf(sale, config)
+    assertTrue(receiptPdf.exists() && receiptPdf.readText().startsWith("%PDF-"))
+    val reportPdf = pdfGenerator.generateReportPdf(profitReport)
+    assertTrue(reportPdf.exists() && reportPdf.readText().startsWith("%PDF-"))
+  }
+
+  @Test
+  fun `payment accounts, Transfermovil QR storage, cash audit and inventory audit work cleanly`() = runBlocking {
+    repository.setupBusinessAndAdmin(
+      businessName = "Mercado Vedado",
+      ownerName = "Elena Torres",
+      username = "admin",
+      password = "1234",
+      currencyCode = "CUP",
+      currencySymbol = "CUP ",
+      initialCashCents = 100_000L, // CUP 1000
+    ).getOrThrow()
+
+    val qrFile = createSampleJpgFile("tm_qr.jpg")
+    val savedQrPath = imageStore.saveOriginalQrImageFromUri(Uri.fromFile(qrFile)).getOrThrow()
+
+    val account = repository.savePaymentAccount(
+      existingId = null,
+      holderName = "Elena Torres",
+      bankName = "BPA",
+      accountOrCardNumber = "9205959912345678",
+      phoneNumber = "52345678",
+      currencyCode = "CUP",
+      qrImagePath = savedQrPath,
+      supportsTransfer = true,
+      supportsTransfermovil = true,
+    ).getOrThrow()
+    assertEquals("5678", account.lastFourDigits)
+    assertNotNull(account.qrImagePath)
+
+    // Denomination CRUD (add custom coin, update, delete)
+    repository.saveCashDenomination(
+      existingId = null,
+      currencyCode = "CUP",
+      valueCents = 250_000L,
+      label = "Billete especial",
+      isCoin = false,
+    ).getOrThrow()
+    val customDenom = repository.cashDenominationsFlow.first().first { it.valueCents == 250_000L }
+    repository.deleteCashDenomination(customDenom.id).getOrThrow()
+    assertFalse(repository.cashDenominationsFlow.first().any { it.id == customDenom.id })
+
+    val prod = repository.saveProduct(
+      existingId = null,
+      code = "CAF-01",
+      name = "Café Serrano",
+      description = "250g",
+      category = "Alimentos",
+      costPriceCents = 10_000L,
+      salePriceCents = 15_000L,
+      initialStock = 10.0,
+      minStock = 2.0,
+      performedBy = "admin",
+    ).getOrThrow()
+
+    // Sale 1: Cash (CUP 300.00 = 30,000 cents)
+    repository.confirmSale(
+      lines = listOf(SaleCartLine(prod.id, 2.0)),
+      discountCents = 0L,
+      paymentMethod = PaymentMethod.CASH,
+      amountPaidCents = 30_000L,
+      notes = "",
+      performedBy = "admin",
+    ).getOrThrow()
+
+    // Sale 2: Transfermovil to destination account (CUP 150.00 = 15,000 cents)
+    val tmSale = repository.confirmSale(
+      lines = listOf(SaleCartLine(prod.id, 1.0)),
+      discountCents = 0L,
+      paymentMethod = PaymentMethod.TRANSFERMOVIL,
+      amountPaidCents = 15_000L,
+      notes = "",
+      performedBy = "admin",
+      customerName = "Pedro",
+      paymentAccountId = account.id,
+    ).getOrThrow()
+    assertTrue(tmSale.sale.paymentAccountLabel.contains("5678"))
+
+    // Cash Audit Snapshot separates Transfermovil from physical Cash!
+    val snapshot = repository.computeCashAuditSnapshot(
+      sales = repository.salesFlow.first(),
+      purchases = repository.purchasesFlow.first(),
+      expenses = repository.expensesFlow.first(),
+      cashMovements = repository.cashMovementsFlow.first(),
+    )
+    assertEquals(30_000L, snapshot.cashSalesCents)
+    assertEquals(15_000L, snapshot.transfermovilSalesCents)
+    assertEquals(130_000L, snapshot.expectedPhysicalCashCents) // 1000 opening + 300 cash sales
+    assertEquals(145_000L, snapshot.totalAllChannelsBalanceCents) // 1300 physical + 150 Transfermovil
+
+    repository.saveCashAudit(
+      snapshot = snapshot,
+      countedCashCents = 129_500L,
+      denominationBreakdownJson = "[]",
+      notes = "Faltan 5 CUP en caja",
+      performedBy = "admin",
+    ).getOrThrow()
+    val savedCashAudit = repository.cashAuditsFlow.first().first()
+    assertEquals(-500L, savedCashAudit.differenceCents)
+
+    // Inventory Audit: expected 7.0, actual 6.0 -> adjustment applied without changing historical sales
+    val draft = repository.buildInventoryAuditDraft(
+      products = repository.productsFlow.first(),
+      movements = repository.movementsFlow.first(),
+    )
+    assertEquals(7.0, draft.first().expectedStock, 0.001)
+    val modifiedDraft = draft.map { it.copy(actualStock = 6.0) }
+    repository.saveInventoryAudit(
+      lines = modifiedDraft,
+      applyAdjustments = true,
+      notes = "Conteo de cierre",
+      performedBy = "admin",
+    ).getOrThrow()
+    assertEquals(6.0, db.productDao().getById(prod.id)!!.stock, 0.001)
+    assertEquals(2, repository.salesFlow.first().size)
+  }
+
+  @Test
+  fun `backup v2 includes product photos, QR images, accounts and audits, and rejects tampered files`() = runBlocking {
+    repository.setupBusinessAndAdmin("Negocio Backup", "Luis", "admin", "1234", "CUP", "CUP ", 10_000L).getOrThrow()
+    val prodPhotoFile = createSampleJpgFile("prod_photo.jpg")
+    val prodPhotoPath = imageStore.saveProductImageFromFile(prodPhotoFile).getOrThrow()
+    val qrFile = createSampleJpgFile("acc_qr.jpg")
+    val qrPath = imageStore.saveOriginalQrImageFromUri(Uri.fromFile(qrFile)).getOrThrow()
+
+    repository.saveProduct(
+      existingId = null,
+      code = "SKU1",
+      name = "Café Molido",
+      description = "",
+      category = "Alimentos",
+      costPriceCents = 300L,
+      salePriceCents = 600L,
+      initialStock = 12.0,
+      minStock = 2.0,
+      performedBy = "admin",
+      imagePath = prodPhotoPath,
+    ).getOrThrow()
+    repository.savePaymentAccount(
+      existingId = null,
+      holderName = "Luis",
+      bankName = "BANDEC",
+      accountOrCardNumber = "9204111122223333",
+      phoneNumber = "53334444",
+      currencyCode = "CUP",
+      qrImagePath = qrPath,
+      supportsTransfer = true,
+      supportsTransfermovil = true,
+    ).getOrThrow()
+
+    val validJson = backupManager.createBackupJson()
+    val preview = backupManager.validateBackup(validJson).getOrThrow()
+    assertEquals(BackupManager.FORMAT_VERSION, preview.formatVersion)
+    assertEquals(1, preview.productsCount)
+    assertEquals(1, preview.accountsCount)
+
+    // Tampered backup must be rejected without touching live DB
+    val tampered = validJson.replace("Café Molido", "Café Alterado")
+    assertTrue(backupManager.validateBackup(tampered).isFailure)
+    assertEquals("Café Molido", db.productDao().getByCode("SKU1")!!.name)
+
+    // Wipe DB and delete original files to verify Base64 photo/QR restoration
+    File(prodPhotoPath).delete()
+    File(qrPath).delete()
+    db.productDao().deleteAll()
+    db.paymentAccountDao().deleteAll()
+
+    backupManager.restoreVerifiedBackup(preview).getOrThrow()
+    val restoredProd = db.productDao().getByCode("SKU1")!!
+    val restoredAcc = db.paymentAccountDao().getAll().first()
+    assertEquals("Café Molido", restoredProd.name)
+    assertTrue(File(restoredProd.imagePath!!).exists())
+    assertTrue(File(restoredAcc.qrImagePath!!).exists())
+  }
+
+  @Test
+  fun `ECDSA license enforces device binding, single-use replay rejection, and read-only mode on expiration`() = runBlocking {
+    val kpg = KeyPairGenerator.getInstance("EC")
+    kpg.initialize(ECGenParameterSpec("secp256r1"))
+    val keyPair = kpg.generateKeyPair()
+    val pubBase64 = Base64.encodeToString(keyPair.public.encoded, Base64.NO_WRAP)
+
+    val customVerifier = LicenseVerifier(publicKeySpkiBase64 = pubBase64)
+    val customRepo = NexoRepository(db, SessionPreferences(context), customVerifier)
+
+    customRepo.setupBusinessAndAdmin("Tienda Licencia", "Carla", "admin", "1234", "CUP", "CUP ", 5_000L).getOrThrow()
+    val deviceId = customRepo.getBusinessConfig()!!.installationId
+    val now = System.currentTimeMillis()
+
+    val validToken = signLicensePayload(
+      keyPair.private,
+      JSONObject().apply {
+        put("v", 1)
+        put("licenseId", "NX-2026-0042")
+        put("business", "Tienda Licencia")
+        put("deviceId", deviceId)
+        put("plan", "MONTHLY")
+        put("migration", false)
+        put("issuedAt", now - 1_000L)
+        put("expiresAt", now + 30L * 86_400_000L)
+      },
+    )
+
+    // Activate valid token -> Active with activatedAt timestamp
+    val active = customRepo.activateLicense(validToken).getOrThrow()
+    assertEquals("NX-2026-0042", active.payload.licenseId)
+    assertTrue(active.canWrite)
+
+    // Single-use enforcement: activating the exact same token or licenseId again must fail
+    val replay = customRepo.activateLicense(validToken)
+    assertTrue(replay.isFailure)
+
+    // Wrong device rejected
+    assertTrue(customVerifier.verifyToken(validToken, "NX-OTHER", now) is LicenseValidationResult.Invalid)
+
+    // Tampered payload rejected
+    val parts = validToken.split(".")
+    val fakePayload = Base64.encodeToString(
+      JSONObject().apply {
+        put("v", 1)
+        put("licenseId", "NX-2026-0042")
+        put("business", "Tienda Licencia")
+        put("deviceId", deviceId)
+        put("plan", "MONTHLY")
+        put("issuedAt", now - 1_000L)
+        put("expiresAt", now + 365L * 86_400_000L)
+      }.toString().toByteArray(),
+      Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP,
+    )
+    assertTrue(customVerifier.verifyToken("${parts[0]}.$fakePayload.${parts[2]}", deviceId, now) is LicenseValidationResult.Invalid)
+
+    // Expired license keeps read/export enabled while blocking writes
+    val expiredStatus = customVerifier.evaluateCurrentStatus(
+      activeToken = validToken,
+      licenseActivatedAt = now - 1_000L,
+      trialStartedAt = now - 60L * 86_400_000L,
+      currentDeviceId = deviceId,
+      nowMs = now + 45L * 86_400_000L,
+    )
+    assertTrue(expiredStatus is LicenseStatus.Expired)
+    assertFalse(expiredStatus.canWrite)
+    assertTrue(expiredStatus.canReadAndExport)
+  }
+
+  @Test
+  fun `Room MIGRATION_1_2 preserves existing v1 records and adds v2 tables`() = runBlocking {
+    val dbName = "migration_test_v1_to_v2.db"
+    context.deleteDatabase(dbName)
+
+    val helper = object : SQLiteOpenHelper(context, dbName, null, 1) {
+      override fun onCreate(sqliteDb: SQLiteDatabase) {
+        sqliteDb.execSQL(
+          """
+          CREATE TABLE IF NOT EXISTS business_config (
+            id INTEGER NOT NULL PRIMARY KEY,
+            businessName TEXT NOT NULL,
+            ownerName TEXT NOT NULL,
+            currencyCode TEXT NOT NULL,
+            currencySymbol TEXT NOT NULL,
+            dateFormatPattern TEXT NOT NULL,
+            reportHeaderInfo TEXT NOT NULL,
+            reportFooterNote TEXT NOT NULL,
+            initialCashBalanceCents INTEGER NOT NULL,
+            installationId TEXT NOT NULL,
+            trialStartedAt INTEGER NOT NULL,
+            activeLicenseToken TEXT,
+            updatedAt INTEGER NOT NULL
+          )
+          """.trimIndent()
+        )
+        sqliteDb.execSQL(
+          """
+          CREATE TABLE IF NOT EXISTS user_accounts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+            username TEXT NOT NULL,
+            displayName TEXT NOT NULL,
+            role TEXT NOT NULL,
+            passwordHash TEXT NOT NULL,
+            passwordSalt TEXT NOT NULL,
+            isActive INTEGER NOT NULL,
+            createdAt INTEGER NOT NULL
+          )
+          """.trimIndent()
+        )
+        sqliteDb.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_user_accounts_username ON user_accounts (username)")
+        sqliteDb.execSQL(
+          """
+          CREATE TABLE IF NOT EXISTS products (
+            id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+            code TEXT NOT NULL,
+            name TEXT NOT NULL,
+            description TEXT NOT NULL,
+            category TEXT NOT NULL,
+            costPriceCents INTEGER NOT NULL,
+            salePriceCents INTEGER NOT NULL,
+            stock REAL NOT NULL,
+            minStock REAL NOT NULL,
+            isActive INTEGER NOT NULL,
+            createdAt INTEGER NOT NULL,
+            updatedAt INTEGER NOT NULL
+          )
+          """.trimIndent()
+        )
+        sqliteDb.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_products_code ON products (code)")
+        sqliteDb.execSQL("CREATE INDEX IF NOT EXISTS index_products_category ON products (category)")
+        sqliteDb.execSQL(
+          """
+          CREATE TABLE IF NOT EXISTS inventory_movements (
+            id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+            productId INTEGER NOT NULL,
+            productCodeSnapshot TEXT NOT NULL,
+            productNameSnapshot TEXT NOT NULL,
+            type TEXT NOT NULL,
+            quantityDelta REAL NOT NULL,
+            previousStock REAL NOT NULL,
+            newStock REAL NOT NULL,
+            unitCostCents INTEGER NOT NULL,
+            reason TEXT NOT NULL,
+            referenceType TEXT,
+            referenceId INTEGER,
+            performedBy TEXT NOT NULL,
+            timestamp INTEGER NOT NULL
+          )
+          """.trimIndent()
+        )
+        sqliteDb.execSQL("CREATE INDEX IF NOT EXISTS index_inventory_movements_productId ON inventory_movements (productId)")
+        sqliteDb.execSQL("CREATE INDEX IF NOT EXISTS index_inventory_movements_timestamp ON inventory_movements (timestamp)")
+        sqliteDb.execSQL(
+          """
+          CREATE TABLE IF NOT EXISTS sales (
+            id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+            receiptNumber TEXT NOT NULL,
+            clientOperationId TEXT NOT NULL,
+            subtotalCents INTEGER NOT NULL,
+            discountCents INTEGER NOT NULL,
+            totalCents INTEGER NOT NULL,
+            totalCostCents INTEGER NOT NULL,
+            grossProfitCents INTEGER NOT NULL,
+            paymentMethod TEXT NOT NULL,
+            amountPaidCents INTEGER NOT NULL,
+            changeCents INTEGER NOT NULL,
+            notes TEXT NOT NULL,
+            performedBy TEXT NOT NULL,
+            timestamp INTEGER NOT NULL
+          )
+          """.trimIndent()
+        )
+        sqliteDb.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_sales_clientOperationId ON sales (clientOperationId)")
+        sqliteDb.execSQL("CREATE INDEX IF NOT EXISTS index_sales_timestamp ON sales (timestamp)")
+        sqliteDb.execSQL(
+          """
+          CREATE TABLE IF NOT EXISTS sale_items (
+            id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+            saleId INTEGER NOT NULL,
+            productId INTEGER NOT NULL,
+            productCodeSnapshot TEXT NOT NULL,
+            productNameSnapshot TEXT NOT NULL,
+            quantity REAL NOT NULL,
+            unitPriceCents INTEGER NOT NULL,
+            unitCostCents INTEGER NOT NULL,
+            lineTotalCents INTEGER NOT NULL,
+            lineCostCents INTEGER NOT NULL,
+            FOREIGN KEY(saleId) REFERENCES sales(id) ON UPDATE NO ACTION ON DELETE CASCADE
+          )
+          """.trimIndent()
+        )
+        sqliteDb.execSQL("CREATE INDEX IF NOT EXISTS index_sale_items_saleId ON sale_items (saleId)")
+        sqliteDb.execSQL("CREATE INDEX IF NOT EXISTS index_sale_items_productId ON sale_items (productId)")
+        sqliteDb.execSQL(
+          """
+          CREATE TABLE IF NOT EXISTS purchases (
+            id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+            invoiceNumber TEXT NOT NULL,
+            clientOperationId TEXT NOT NULL,
+            supplierName TEXT NOT NULL,
+            totalCents INTEGER NOT NULL,
+            paymentMethod TEXT NOT NULL,
+            isPaid INTEGER NOT NULL,
+            notes TEXT NOT NULL,
+            performedBy TEXT NOT NULL,
+            purchaseDate INTEGER NOT NULL,
+            createdAt INTEGER NOT NULL
+          )
+          """.trimIndent()
+        )
+        sqliteDb.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_purchases_clientOperationId ON purchases (clientOperationId)")
+        sqliteDb.execSQL("CREATE INDEX IF NOT EXISTS index_purchases_purchaseDate ON purchases (purchaseDate)")
+        sqliteDb.execSQL(
+          """
+          CREATE TABLE IF NOT EXISTS purchase_items (
+            id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+            purchaseId INTEGER NOT NULL,
+            productId INTEGER NOT NULL,
+            productCodeSnapshot TEXT NOT NULL,
+            productNameSnapshot TEXT NOT NULL,
+            quantity REAL NOT NULL,
+            unitCostCents INTEGER NOT NULL,
+            lineTotalCents INTEGER NOT NULL,
+            FOREIGN KEY(purchaseId) REFERENCES purchases(id) ON UPDATE NO ACTION ON DELETE CASCADE
+          )
+          """.trimIndent()
+        )
+        sqliteDb.execSQL("CREATE INDEX IF NOT EXISTS index_purchase_items_purchaseId ON purchase_items (purchaseId)")
+        sqliteDb.execSQL("CREATE INDEX IF NOT EXISTS index_purchase_items_productId ON purchase_items (productId)")
+        sqliteDb.execSQL(
+          """
+          CREATE TABLE IF NOT EXISTS expenses (
+            id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+            clientOperationId TEXT NOT NULL,
+            category TEXT NOT NULL,
+            concept TEXT NOT NULL,
+            amountCents INTEGER NOT NULL,
+            paymentMethod TEXT NOT NULL,
+            notes TEXT NOT NULL,
+            performedBy TEXT NOT NULL,
+            expenseDate INTEGER NOT NULL,
+            createdAt INTEGER NOT NULL
+          )
+          """.trimIndent()
+        )
+        sqliteDb.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_expenses_clientOperationId ON expenses (clientOperationId)")
+        sqliteDb.execSQL("CREATE INDEX IF NOT EXISTS index_expenses_expenseDate ON expenses (expenseDate)")
+        sqliteDb.execSQL(
+          """
+          CREATE TABLE IF NOT EXISTS cash_movements (
+            id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+            type TEXT NOT NULL,
+            amountCents INTEGER NOT NULL,
+            isIncome INTEGER NOT NULL,
+            description TEXT NOT NULL,
+            referenceType TEXT,
+            referenceId INTEGER,
+            performedBy TEXT NOT NULL,
+            timestamp INTEGER NOT NULL
+          )
+          """.trimIndent()
+        )
+        sqliteDb.execSQL("CREATE INDEX IF NOT EXISTS index_cash_movements_timestamp ON cash_movements (timestamp)")
+        sqliteDb.execSQL("CREATE INDEX IF NOT EXISTS index_cash_movements_type ON cash_movements (type)")
+
+        // Seed v1 user records
+        sqliteDb.execSQL(
+          "INSERT INTO business_config VALUES (1, 'Tienda V1', 'Roberto', 'USD', '$', 'dd/MM/yyyy', '', 'Gracias', 1000, 'NX-V1ID', 1700000000000, NULL, 1700000000000)"
+        )
+        sqliteDb.execSQL(
+          "INSERT INTO products (id, code, name, description, category, costPriceCents, salePriceCents, stock, minStock, isActive, createdAt, updatedAt) VALUES (1, 'V1-PROD', 'Producto Legado', 'Desc', 'General', 500, 1000, 5.0, 1.0, 1, 1700000000000, 1700000000000)"
+        )
+        sqliteDb.execSQL(
+          "INSERT INTO sales (id, receiptNumber, clientOperationId, subtotalCents, discountCents, totalCents, totalCostCents, grossProfitCents, paymentMethod, amountPaidCents, changeCents, notes, performedBy, timestamp) VALUES (1, 'V-00000001', 'op-v1-1', 1000, 0, 1000, 500, 500, 'Efectivo', 1000, 0, '', 'admin', 1700000000000)"
+        )
+      }
+
+      override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+    }
+
+    helper.writableDatabase.close()
+    helper.close()
+
+    val migratedDb = Room.databaseBuilder(context, NexoDatabase::class.java, dbName)
+      .addMigrations(NexoDatabase.MIGRATION_1_2, NexoDatabase.MIGRATION_2_3)
+      .allowMainThreadQueries()
+      .build()
+
+    try {
+      val cfg = migratedDb.businessConfigDao().getConfig()!!
+      assertEquals("Tienda V1", cfg.businessName)
+      assertEquals("NX-V1ID", cfg.installationId)
+      val prod = migratedDb.productDao().getByCode("V1-PROD")!!
+      assertEquals("Producto Legado", prod.name)
+      assertEquals(5.0, prod.stock, 0.001)
+      val sale = migratedDb.saleDao().getAllSales().first()
+      assertEquals("V-00000001", sale.receiptNumber)
+      // Verify v2 tables work seamlessly
+      assertTrue(migratedDb.paymentAccountDao().getAll().isEmpty())
+      assertTrue(migratedDb.cashDenominationDao().getAll().isEmpty())
+    } finally {
+      migratedDb.close()
+      context.deleteDatabase(dbName)
+    }
+  }
+}

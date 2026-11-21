@@ -1,0 +1,20 @@
+ El volumen de la unidad C no tiene etiqueta.
+ El n£mero de serie del volumen es: CE47-1CF8
+
+ Directorio de C:\Users\DANIEL\Documents\Programacion\NEXOCONTABLE-main
+
+20/11/2026  15:35    <DIR>          .
+20/11/2026  15:35    <DIR>          ..
+20/11/2026  15:06               388 .env.example
+20/11/2026  15:06               253 .gitignore
+20/11/2026  15:06    <DIR>          app
+20/11/2026  15:06               361 build.gradle.kts
+20/11/2026  15:35                 0 dirlist.txt
+20/11/2026  15:06    <DIR>          docs
+20/11/2026  15:06    <DIR>          gradle
+20/11/2026  15:06             1,546 gradle.properties
+20/11/2026  15:06               272 metadata.json
+20/11/2026  15:06               553 settings.gradle.kts
+20/11/2026  15:06    <DIR>          tools
+               7 archivos          3,373 bytes
+               6 dirs  53,832,237,056 bytes libres

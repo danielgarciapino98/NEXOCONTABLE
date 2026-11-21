@@ -1,0 +1,4 @@
+C:\Users\DANIEL\Documents\Programacion\NEXOCONTABLE-main\tools\license-admin
+C:\Users\DANIEL\Documents\Programacion\NEXOCONTABLE-main\tools\license-admin\nexo_license_admin.py
+C:\Users\DANIEL\Documents\Programacion\NEXOCONTABLE-main\tools\license-admin\README.md
+C:\Users\DANIEL\Documents\Programacion\NEXOCONTABLE-main\tools\license-admin\test_license_admin.py

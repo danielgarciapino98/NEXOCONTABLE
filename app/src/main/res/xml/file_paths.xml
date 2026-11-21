@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <cache-path name="shared_pdfs" path="pdfs/" />
+    <cache-path name="shared_receipts" path="receipts/" />
+    <cache-path name="camera_temp" path="camera_temp/" />
+    <files-path name="product_images" path="product_images/" />
+    <files-path name="qr_images" path="qr_images/" />
+</paths>

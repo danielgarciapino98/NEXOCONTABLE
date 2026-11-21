@@ -1,0 +1,811 @@
+package com.example.data.pdf
+
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.Typeface
+import android.graphics.pdf.PdfDocument
+import android.os.Bundle
+import android.os.CancellationSignal
+import android.os.ParcelFileDescriptor
+import android.print.PageRange
+import android.print.PrintAttributes
+import android.print.PrintDocumentAdapter
+import android.print.PrintDocumentInfo
+import android.print.PrintManager
+import androidx.core.content.FileProvider
+import com.example.R
+import com.example.core.Formatters
+import com.example.data.local.BusinessConfigEntity
+import com.example.data.local.CashMovementEntity
+import com.example.data.local.ExpenseEntity
+import com.example.data.local.InventoryMovementEntity
+import com.example.data.local.PaymentMethod
+import com.example.data.local.ProductEntity
+import com.example.data.local.PurchaseWithItems
+import com.example.data.local.SaleWithItems
+import com.example.data.repository.CashSummary
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+
+enum class ReportType(val title: String, val subtitle: String) {
+  SALES("Informe de Ventas", "Detalle de comprobantes, cobros y margen bruto"),
+  PURCHASES("Informe de Compras", "Registro de adquisiciones a proveedores y pagos"),
+  EXPENSES("Informe de Gastos", "Desglose de egresos operativos por categoría"),
+  PROFIT("Informe de Ganancias", "Ventas netas, costo de ventas, gastos y resultado operativo"),
+  INVENTORY("Informe de Inventario", "Existencias actuales, alertas y valoración al costo"),
+  MOVEMENTS("Movimientos de Productos", "Auditoría cronológica de entradas, salidas y ajustes"),
+  CASH("Informe de Caja", "Flujo de efectivo, canales de cobro y saldo disponible"),
+  FINANCIAL_SUMMARY("Resumen Financiero", "Consolidado integral de ventas, compras, gastos, caja y utilidad"),
+}
+
+data class ReportKpi(
+  val label: String,
+  val value: String,
+  val colorHex: Int = 0xFF0D253F.toInt(),
+)
+
+data class ReportChartBar(
+  val label: String,
+  val amountCents: Long,
+  val colorHex: Int,
+)
+
+data class ReportPayload(
+  val type: ReportType,
+  val config: BusinessConfigEntity,
+  val fromMs: Long,
+  val toMs: Long,
+  val kpis: List<ReportKpi>,
+  val chartTitle: String?,
+  val chartBars: List<ReportChartBar>,
+  val columns: List<String>,
+  val columnWeights: List<Float>,
+  val rows: List<List<String>>,
+  val footnote: String = "",
+)
+
+class PdfGenerator(private val context: Context) {
+
+  private val pageWidth = 595 // A4 pt
+  private val pageHeight = 842
+  private val margin = 36f
+  private val contentWidth = pageWidth - margin * 2
+
+  private val navyColor = Color.rgb(13, 37, 63)
+  private val blueColor = Color.rgb(30, 91, 184)
+  private val greenColor = Color.rgb(5, 150, 105)
+  private val redColor = Color.rgb(220, 38, 38)
+  private val slateColor = Color.rgb(71, 85, 105)
+  private val lightBgColor = Color.rgb(244, 247, 251)
+  private val borderColor = Color.rgb(218, 226, 236)
+
+  private fun decodeBrandLogo(): Bitmap? {
+    return runCatching {
+      BitmapFactory.decodeResource(context.resources, R.drawable.img_nexo_logo)
+    }.getOrNull()
+  }
+
+  suspend fun generateReceiptPdf(
+    saleWithItems: SaleWithItems,
+    config: BusinessConfigEntity,
+  ): File = withContext(Dispatchers.IO) {
+    val dir = File(context.cacheDir, "receipts").apply { mkdirs() }
+    val outFile = File(dir, "Comprobante_${saleWithItems.sale.receiptNumber}.pdf")
+
+    val sale = saleWithItems.sale
+    val sym = sale.currencySymbol.ifBlank { config.currencySymbol }
+    val curCode = sale.currencyCode.ifBlank { config.currencyCode }
+
+    val doc = PdfDocument()
+    var pageNum = 1
+    var page = doc.startPage(PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNum).create())
+    var canvas = page.canvas
+
+    val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = Color.WHITE
+      textSize = 18f
+      typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+    }
+    val whiteSmallPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = Color.rgb(210, 225, 245)
+      textSize = 9.5f
+    }
+    val headingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = navyColor
+      textSize = 13f
+      typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+    }
+    val bodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = Color.rgb(15, 23, 42)
+      textSize = 9.5f
+    }
+    val boldBodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = Color.rgb(15, 23, 42)
+      textSize = 9.5f
+      typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+    }
+    val mutedPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = slateColor
+      textSize = 8.5f
+    }
+    val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    val linePaint = Paint().apply {
+      color = borderColor
+      strokeWidth = 1f
+    }
+
+    val logoBitmap = decodeBrandLogo()
+
+    fun drawReceiptHeader(c: Canvas, pNum: Int) {
+      bgPaint.color = navyColor
+      c.drawRect(0f, 0f, pageWidth.toFloat(), 108f, bgPaint)
+
+      var textLeft = margin
+      if (logoBitmap != null && logoBitmap.width > 0 && logoBitmap.height > 0) {
+        val logoSize = 54f
+        val destRect = RectF(margin, 24f, margin + logoSize, 24f + logoSize)
+        c.drawBitmap(logoBitmap, null, destRect, null)
+        textLeft = margin + logoSize + 14f
+      }
+
+      c.drawText(config.businessName.take(40), textLeft, 36f, titlePaint)
+      if (config.reportHeaderInfo.isNotBlank()) {
+        c.drawText(config.reportHeaderInfo.take(72), textLeft, 53f, whiteSmallPaint)
+      } else {
+        c.drawText("Propietario: ${config.ownerName}".take(72), textLeft, 53f, whiteSmallPaint)
+      }
+      c.drawText(
+        "COMPROBANTE DE VENTA  •  N.° ${sale.receiptNumber}  •  Moneda: $curCode",
+        textLeft,
+        71f,
+        whiteSmallPaint,
+      )
+      c.drawText(
+        "Fecha y hora: ${Formatters.formatDateTime(sale.timestamp, config.dateFormatPattern)}   |   Pág. $pNum",
+        textLeft,
+        88f,
+        whiteSmallPaint,
+      )
+    }
+
+    fun drawItemsTableHeader(c: Canvas, startY: Float): Float {
+      bgPaint.color = lightBgColor
+      c.drawRect(margin, startY - 14f, pageWidth - margin, startY + 8f, bgPaint)
+      c.drawText("CÓD.", margin + 6f, startY, boldBodyPaint)
+      c.drawText("DESCRIPCIÓN", margin + 76f, startY, boldBodyPaint)
+      c.drawText("CANT.", margin + 290f, startY, boldBodyPaint)
+      c.drawText("P. UNIT.", margin + 352f, startY, boldBodyPaint)
+      c.drawText("SUBTOTAL", margin + 440f, startY, boldBodyPaint)
+      return startY + 22f
+    }
+
+    drawReceiptHeader(canvas, pageNum)
+    var y = 128f
+
+    // Customer & Payment metadata box
+    val metaBoxHeight = if (sale.paymentAccountLabel.isNotBlank() || sale.customerName.isNotBlank()) 56f else 38f
+    bgPaint.color = lightBgColor
+    canvas.drawRoundRect(RectF(margin, y - 14f, pageWidth - margin, y - 14f + metaBoxHeight), 6f, 6f, bgPaint)
+
+    val customerText = if (sale.customerName.isNotBlank()) sale.customerName else "Público general"
+    canvas.drawText("Cliente: ${customerText.take(36)}", margin + 10f, y + 2f, boldBodyPaint)
+    canvas.drawText("Atendido por: ${sale.performedBy.take(28)}", margin + 270f, y + 2f, bodyPaint)
+    y += 17f
+    canvas.drawText("Forma de pago: ${sale.paymentMethod}", margin + 10f, y + 2f, bodyPaint)
+    if (sale.paymentAccountLabel.isNotBlank()) {
+      canvas.drawText("Cuenta destino: ${sale.paymentAccountLabel.take(44)}", margin + 210f, y + 2f, bodyPaint)
+    }
+    y += 28f
+
+    y = drawItemsTableHeader(canvas, y)
+
+    for (item in saleWithItems.items) {
+      if (y > pageHeight - 175f) {
+        doc.finishPage(page)
+        pageNum++
+        page = doc.startPage(PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNum).create())
+        canvas = page.canvas
+        drawReceiptHeader(canvas, pageNum)
+        y = drawItemsTableHeader(canvas, 130f)
+      }
+      canvas.drawText(item.productCodeSnapshot.take(11), margin + 6f, y, bodyPaint)
+      canvas.drawText(item.productNameSnapshot.take(32), margin + 76f, y, bodyPaint)
+      canvas.drawText(Formatters.formatQuantity(item.quantity), margin + 290f, y, bodyPaint)
+      canvas.drawText(Formatters.formatMoney(item.unitPriceCents, sym), margin + 352f, y, bodyPaint)
+      canvas.drawText(Formatters.formatMoney(item.lineTotalCents, sym), margin + 440f, y, boldBodyPaint)
+      y += 10f
+      canvas.drawLine(margin, y, pageWidth - margin, y, linePaint)
+      y += 16f
+    }
+
+    y += 10f
+    if (y > pageHeight - 165f) {
+      doc.finishPage(page)
+      pageNum++
+      page = doc.startPage(PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNum).create())
+      canvas = page.canvas
+      drawReceiptHeader(canvas, pageNum)
+      y = 130f
+    }
+
+    // Totals box
+    val boxLeft = pageWidth - margin - 245f
+    val boxHeight = if (sale.discountCents > 0L) 124f else 106f
+    bgPaint.color = lightBgColor
+    canvas.drawRoundRect(RectF(boxLeft, y, pageWidth - margin, y + boxHeight), 8f, 8f, bgPaint)
+
+    var ty = y + 20f
+    canvas.drawText("Subtotal:", boxLeft + 14f, ty, bodyPaint)
+    canvas.drawText(Formatters.formatMoney(sale.subtotalCents, sym), boxLeft + 125f, ty, boldBodyPaint)
+    ty += 18f
+    if (sale.discountCents > 0L) {
+      canvas.drawText("Descuento:", boxLeft + 14f, ty, bodyPaint)
+      canvas.drawText("-${Formatters.formatMoney(sale.discountCents, sym)}", boxLeft + 125f, ty, bodyPaint)
+      ty += 18f
+    }
+    headingPaint.color = navyColor
+    canvas.drawText("TOTAL ($curCode):", boxLeft + 14f, ty, headingPaint)
+    canvas.drawText(Formatters.formatMoney(sale.totalCents, sym), boxLeft + 125f, ty, headingPaint)
+    ty += 20f
+    canvas.drawText("Recibido:", boxLeft + 14f, ty, mutedPaint)
+    canvas.drawText(Formatters.formatMoney(sale.amountPaidCents, sym), boxLeft + 125f, ty, mutedPaint)
+    ty += 16f
+    canvas.drawText("Cambio:", boxLeft + 14f, ty, mutedPaint)
+    canvas.drawText(Formatters.formatMoney(sale.changeCents, sym), boxLeft + 125f, ty, mutedPaint)
+
+    if (sale.notes.isNotBlank()) {
+      canvas.drawText("Observaciones:", margin, y + 18f, boldBodyPaint)
+      canvas.drawText(sale.notes.take(44), margin, y + 34f, mutedPaint)
+    }
+
+    val footerY = pageHeight - 48f
+    if (config.reportFooterNote.isNotBlank()) {
+      canvas.drawText(config.reportFooterNote.take(88), margin, footerY - 14f, boldBodyPaint)
+    }
+    canvas.drawText(
+      "Nexo Contable • Control interno administrativo ($curCode). No constituye comprobante fiscal oficial.",
+      margin,
+      footerY,
+      mutedPaint,
+    )
+
+    logoBitmap?.recycle()
+    doc.finishPage(page)
+    FileOutputStream(outFile).use { doc.writeTo(it) }
+    doc.close()
+    outFile
+  }
+
+  suspend fun generateReportPdf(payload: ReportPayload): File = withContext(Dispatchers.IO) {
+    val dir = File(context.cacheDir, "pdfs").apply { mkdirs() }
+    val safeName = payload.type.name.lowercase()
+    val outFile = File(dir, "Nexo_${safeName}_${System.currentTimeMillis()}.pdf")
+
+    val doc = PdfDocument()
+    var pageNumber = 1
+    var page = doc.startPage(PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNumber).create())
+    var canvas = page.canvas
+
+    val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = Color.WHITE
+      textSize = 17f
+      typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+    }
+    val subWhitePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = Color.rgb(214, 228, 245)
+      textSize = 9.5f
+    }
+    val sectionPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = navyColor
+      textSize = 12f
+      typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+    }
+    val kpiLabelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = slateColor
+      textSize = 8.5f
+    }
+    val kpiValuePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      textSize = 13f
+      typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+    }
+    val cellPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = Color.rgb(15, 23, 42)
+      textSize = 8.5f
+    }
+    val headerCellPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = Color.WHITE
+      textSize = 8.5f
+      typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+    }
+    val mutedPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = slateColor
+      textSize = 8f
+    }
+    val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    val linePaint = Paint().apply {
+      color = borderColor
+      strokeWidth = 0.8f
+    }
+
+    fun drawPageHeader(pCanvas: Canvas, pNum: Int) {
+      bgPaint.color = navyColor
+      pCanvas.drawRect(0f, 0f, pageWidth.toFloat(), 84f, bgPaint)
+      pCanvas.drawText("${payload.config.businessName} (${payload.config.currencyCode})", margin, 30f, titlePaint)
+      pCanvas.drawText("${payload.type.title}  •  ${payload.type.subtitle}", margin, 48f, subWhitePaint)
+      val periodStr = "Período: ${Formatters.formatDate(payload.fromMs, payload.config.dateFormatPattern)} al ${Formatters.formatDate(payload.toMs, payload.config.dateFormatPattern)}"
+      val metaStr = "$periodStr   |   Generado: ${Formatters.formatDateTime(System.currentTimeMillis(), payload.config.dateFormatPattern)}"
+      pCanvas.drawText(metaStr, margin, 66f, subWhitePaint)
+
+      pCanvas.drawText(
+        "Nexo Contable • Herramienta de control interno administrativo (no fiscal) • Pág. $pNum",
+        margin,
+        pageHeight - 24f,
+        mutedPaint,
+      )
+    }
+
+    drawPageHeader(canvas, pageNumber)
+    var y = 104f
+
+    if (payload.kpis.isNotEmpty()) {
+      val colGap = 10f
+      val cardW = (contentWidth - colGap) / 2f
+      val cardH = 44f
+      payload.kpis.chunked(2).forEach { pair ->
+        pair.forEachIndexed { idx, kpi ->
+          val left = margin + idx * (cardW + colGap)
+          bgPaint.color = lightBgColor
+          canvas.drawRoundRect(RectF(left, y, left + cardW, y + cardH), 6f, 6f, bgPaint)
+          canvas.drawText(kpi.label, left + 10f, y + 15f, kpiLabelPaint)
+          kpiValuePaint.color = kpi.colorHex
+          canvas.drawText(kpi.value, left + 10f, y + 34f, kpiValuePaint)
+        }
+        y += cardH + 8f
+      }
+      y += 8f
+    }
+
+    if (payload.chartBars.isNotEmpty() && payload.chartTitle != null) {
+      canvas.drawText(payload.chartTitle, margin, y + 8f, sectionPaint)
+      y += 18f
+      val chartH = 110f
+      bgPaint.color = Color.rgb(249, 251, 254)
+      canvas.drawRoundRect(RectF(margin, y, pageWidth - margin, y + chartH), 8f, 8f, bgPaint)
+      val maxVal = payload.chartBars.maxOf { kotlin.math.abs(it.amountCents) }.coerceAtLeast(1L)
+      val barCount = payload.chartBars.size
+      val slotW = (contentWidth - 24f) / barCount
+      val barW = (slotW * 0.55f).coerceAtMost(42f)
+      val baseLineY = y + chartH - 26f
+      val usableH = chartH - 44f
+
+      payload.chartBars.forEachIndexed { index, bar ->
+        val cx = margin + 12f + slotW * index + slotW / 2f
+        val ratio = kotlin.math.abs(bar.amountCents).toFloat() / maxVal.toFloat()
+        val h = (ratio * usableH).coerceAtLeast(4f)
+        bgPaint.color = bar.colorHex
+        canvas.drawRoundRect(RectF(cx - barW / 2f, baseLineY - h, cx + barW / 2f, baseLineY), 4f, 4f, bgPaint)
+        val lbl = bar.label.take(11)
+        canvas.drawText(lbl, cx - (lbl.length * 2.1f), baseLineY + 13f, mutedPaint)
+      }
+      y += chartH + 16f
+    }
+
+    fun drawTableHeader() {
+      bgPaint.color = blueColor
+      canvas.drawRect(margin, y, pageWidth - margin, y + 22f, bgPaint)
+      val totalWeight = payload.columnWeights.sum().coerceAtLeast(1f)
+      var x = margin + 6f
+      payload.columns.forEachIndexed { i, col ->
+        val w = (payload.columnWeights.getOrElse(i) { 1f } / totalWeight) * (contentWidth - 12f)
+        canvas.drawText(col.take(24), x, y + 14f, headerCellPaint)
+        x += w
+      }
+      y += 24f
+    }
+
+    if (payload.columns.isNotEmpty()) {
+      drawTableHeader()
+      val totalWeight = payload.columnWeights.sum().coerceAtLeast(1f)
+      payload.rows.forEachIndexed { rowIndex, row ->
+        if (y > pageHeight - 60f) {
+          doc.finishPage(page)
+          pageNumber++
+          page = doc.startPage(PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNumber).create())
+          canvas = page.canvas
+          drawPageHeader(canvas, pageNumber)
+          y = 104f
+          drawTableHeader()
+        }
+        if (rowIndex % 2 == 1) {
+          bgPaint.color = lightBgColor
+          canvas.drawRect(margin, y - 2f, pageWidth - margin, y + 16f, bgPaint)
+        }
+        var x = margin + 6f
+        row.forEachIndexed { colIndex, cell ->
+          val w = (payload.columnWeights.getOrElse(colIndex) { 1f } / totalWeight) * (contentWidth - 12f)
+          val maxChars = ((w / 4.8f).toInt()).coerceAtLeast(6)
+          canvas.drawText(cell.take(maxChars), x, y + 10f, cellPaint)
+          x += w
+        }
+        canvas.drawLine(margin, y + 16f, pageWidth - margin, y + 16f, linePaint)
+        y += 18f
+      }
+    }
+
+    if (payload.footnote.isNotBlank()) {
+      y += 12f
+      if (y > pageHeight - 50f) {
+        doc.finishPage(page)
+        pageNumber++
+        page = doc.startPage(PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNumber).create())
+        canvas = page.canvas
+        drawPageHeader(canvas, pageNumber)
+        y = 104f
+      }
+      canvas.drawText(payload.footnote.take(105), margin, y, mutedPaint)
+    }
+
+    doc.finishPage(page)
+    FileOutputStream(outFile).use { doc.writeTo(it) }
+    doc.close()
+    outFile
+  }
+
+  fun sharePdf(file: File, chooserTitle: String) {
+    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+    val intent = Intent(Intent.ACTION_SEND).apply {
+      type = "application/pdf"
+      putExtra(Intent.EXTRA_STREAM, uri)
+      addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+      addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    val chooser = Intent.createChooser(intent, chooserTitle).apply {
+      addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    context.startActivity(chooser)
+  }
+
+  fun printPdf(activityContext: Context, file: File, jobName: String) {
+    val printManager = activityContext.getSystemService(Context.PRINT_SERVICE) as? PrintManager ?: return
+    val adapter = object : PrintDocumentAdapter() {
+      override fun onLayout(
+        oldAttributes: PrintAttributes?,
+        newAttributes: PrintAttributes,
+        cancellationSignal: CancellationSignal?,
+        callback: LayoutResultCallback,
+        extras: Bundle?,
+      ) {
+        if (cancellationSignal?.isCanceled == true) {
+          callback.onLayoutCancelled()
+          return
+        }
+        val info = PrintDocumentInfo.Builder(file.name)
+          .setContentType(PrintDocumentInfo.CONTENT_TYPE_DOCUMENT)
+          .build()
+        callback.onLayoutFinished(info, true)
+      }
+
+      override fun onWrite(
+        pages: Array<out PageRange>?,
+        destination: ParcelFileDescriptor,
+        cancellationSignal: CancellationSignal?,
+        callback: WriteResultCallback,
+      ) {
+        try {
+          FileInputStream(file).use { input ->
+            FileOutputStream(destination.fileDescriptor).use { output ->
+              input.copyTo(output)
+            }
+          }
+          callback.onWriteFinished(arrayOf(PageRange.ALL_PAGES))
+        } catch (e: Exception) {
+          callback.onWriteFailed(e.message)
+        }
+      }
+    }
+    printManager.print(jobName, adapter, null)
+  }
+
+  fun buildReportPayload(
+    type: ReportType,
+    config: BusinessConfigEntity,
+    fromMs: Long,
+    toMs: Long,
+    products: List<ProductEntity>,
+    sales: List<SaleWithItems>,
+    purchases: List<PurchaseWithItems>,
+    expenses: List<ExpenseEntity>,
+    movements: List<InventoryMovementEntity>,
+    cashMovements: List<CashMovementEntity>,
+    cashSummaryAllTime: CashSummary,
+  ): ReportPayload {
+    val sym = config.currencySymbol
+    val df = config.dateFormatPattern
+    val salesInRange = sales.filter { it.sale.timestamp in fromMs..toMs }
+    val purchasesInRange = purchases.filter { it.purchase.purchaseDate in fromMs..toMs }
+    val expensesInRange = expenses.filter { it.expenseDate in fromMs..toMs }
+    val movementsInRange = movements.filter { it.timestamp in fromMs..toMs }
+    val cashInRange = cashMovements.filter { it.timestamp in fromMs..toMs }
+
+    val totalSales = salesInRange.sumOf { it.sale.totalCents }
+    val totalCogs = salesInRange.sumOf { it.sale.totalCostCents }
+    val grossProfit = salesInRange.sumOf { it.sale.grossProfitCents }
+    val totalPurchases = purchasesInRange.sumOf { it.purchase.totalCents }
+    val accountsPayableAll = purchases.filter { !it.purchase.isPaid }.sumOf { it.purchase.totalCents }
+    val totalExpenses = expensesInRange.sumOf { it.amountCents }
+    val netOperatingProfit = grossProfit - totalExpenses
+
+    val cashSalesInRange = salesInRange.filter { it.sale.paymentMethod == PaymentMethod.CASH.label }.sumOf { it.sale.totalCents }
+    val transferSalesInRange = salesInRange.filter { it.sale.paymentMethod == PaymentMethod.TRANSFER.label }.sumOf { it.sale.totalCents }
+    val transfermovilSalesInRange = salesInRange.filter { it.sale.paymentMethod == PaymentMethod.TRANSFERMOVIL.label }.sumOf { it.sale.totalCents }
+
+    return when (type) {
+      ReportType.SALES -> ReportPayload(
+        type = type,
+        config = config,
+        fromMs = fromMs,
+        toMs = toMs,
+        kpis = listOf(
+          ReportKpi("Ventas Totales", Formatters.formatMoney(totalSales, sym), blueColor),
+          ReportKpi("Costo de Mercancía", Formatters.formatMoney(totalCogs, sym), slateColor),
+          ReportKpi("Ganancia Bruta", Formatters.formatMoney(grossProfit, sym), if (grossProfit >= 0) greenColor else redColor),
+          ReportKpi("Comprobantes", "${salesInRange.size}", navyColor),
+        ),
+        chartTitle = "Composición de Ventas del Período",
+        chartBars = listOf(
+          ReportChartBar("Ventas", totalSales, blueColor),
+          ReportChartBar("Costo", totalCogs, slateColor),
+          ReportChartBar("Gan. Bruta", grossProfit.coerceAtLeast(0L), greenColor),
+        ),
+        columns = listOf("Folio", "Fecha", "Pago", "Total", "Ganancia"),
+        columnWeights = listOf(1.1f, 1.3f, 1.1f, 1.0f, 1.0f),
+        rows = salesInRange.map {
+          val sSym = it.sale.currencySymbol.ifBlank { sym }
+          listOf(
+            it.sale.receiptNumber,
+            Formatters.formatDateTime(it.sale.timestamp, df),
+            it.sale.paymentMethod,
+            Formatters.formatMoney(it.sale.totalCents, sSym),
+            Formatters.formatMoney(it.sale.grossProfitCents, sSym),
+          )
+        },
+      )
+
+      ReportType.PURCHASES -> ReportPayload(
+        type = type,
+        config = config,
+        fromMs = fromMs,
+        toMs = toMs,
+        kpis = listOf(
+          ReportKpi("Total Compras", Formatters.formatMoney(totalPurchases, sym), blueColor),
+          ReportKpi("Compras Pagadas", Formatters.formatMoney(purchasesInRange.filter { it.purchase.isPaid }.sumOf { it.purchase.totalCents }, sym), greenColor),
+          ReportKpi("Por Pagar (Crédito)", Formatters.formatMoney(purchasesInRange.filter { !it.purchase.isPaid }.sumOf { it.purchase.totalCents }, sym), redColor),
+          ReportKpi("Registros", "${purchasesInRange.size}", navyColor),
+        ),
+        chartTitle = null,
+        chartBars = emptyList(),
+        columns = listOf("Folio", "Fecha", "Proveedor", "Estado", "Total"),
+        columnWeights = listOf(1.0f, 1.1f, 1.8f, 0.9f, 1.1f),
+        rows = purchasesInRange.map {
+          listOf(
+            it.purchase.invoiceNumber,
+            Formatters.formatDate(it.purchase.purchaseDate, df),
+            it.purchase.supplierName,
+            if (it.purchase.isPaid) "Pagada" else "Por pagar",
+            Formatters.formatMoney(it.purchase.totalCents, sym),
+          )
+        },
+      )
+
+      ReportType.EXPENSES -> {
+        val byCat = expensesInRange.groupBy { it.category }
+          .mapValues { entry -> entry.value.sumOf { it.amountCents } }
+          .entries.sortedByDescending { it.value }
+        ReportPayload(
+          type = type,
+          config = config,
+          fromMs = fromMs,
+          toMs = toMs,
+          kpis = listOf(
+            ReportKpi("Total Gastos", Formatters.formatMoney(totalExpenses, sym), redColor),
+            ReportKpi("Registros", "${expensesInRange.size}", navyColor),
+          ),
+          chartTitle = "Gastos por Categoría",
+          chartBars = byCat.take(6).map { (cat, sum) ->
+            ReportChartBar(cat, sum, redColor)
+          },
+          columns = listOf("Fecha", "Categoría", "Concepto", "Pago", "Importe"),
+          columnWeights = listOf(1.0f, 1.1f, 1.8f, 0.9f, 1.0f),
+          rows = expensesInRange.map {
+            listOf(
+              Formatters.formatDate(it.expenseDate, df),
+              it.category,
+              it.concept,
+              it.paymentMethod,
+              Formatters.formatMoney(it.amountCents, sym),
+            )
+          },
+        )
+      }
+
+      ReportType.PROFIT -> ReportPayload(
+        type = type,
+        config = config,
+        fromMs = fromMs,
+        toMs = toMs,
+        kpis = listOf(
+          ReportKpi("Ventas Netas", Formatters.formatMoney(totalSales, sym), blueColor),
+          ReportKpi("Costo Mercancía", Formatters.formatMoney(totalCogs, sym), slateColor),
+          ReportKpi("Gastos Operativos", Formatters.formatMoney(totalExpenses, sym), redColor),
+          ReportKpi("Ganancia Estimada", Formatters.formatMoney(netOperatingProfit, sym), if (netOperatingProfit >= 0) greenColor else redColor),
+        ),
+        chartTitle = "Cascada de Rentabilidad",
+        chartBars = listOf(
+          ReportChartBar("Ventas", totalSales, blueColor),
+          ReportChartBar("Costo", totalCogs, slateColor),
+          ReportChartBar("Gastos", totalExpenses, redColor),
+          ReportChartBar("Ganancia", netOperatingProfit.coerceAtLeast(0L), greenColor),
+        ),
+        columns = listOf("Concepto", "Detalle", "Monto"),
+        columnWeights = listOf(1.6f, 2.2f, 1.2f),
+        rows = listOf(
+          listOf("Ventas Netas", "${salesInRange.size} operaciones confirmadas", Formatters.formatMoney(totalSales, sym)),
+          listOf("(-) Costo de Ventas", "Costo promedio ponderado al vender", Formatters.formatMoney(totalCogs, sym)),
+          listOf("(=) Ganancia Bruta", "Margen comercial antes de gastos", Formatters.formatMoney(grossProfit, sym)),
+          listOf("(-) Gastos Operativos", "${expensesInRange.size} egresos registrados", Formatters.formatMoney(totalExpenses, sym)),
+          listOf("(=) Ganancia Estimada", "Resultado operativo del período", Formatters.formatMoney(netOperatingProfit, sym)),
+        ),
+        footnote = "Nota: Las compras de inventario no se descuentan dos veces como gasto; entran al costo al venderse.",
+      )
+
+      ReportType.INVENTORY -> {
+        val totalCostVal = products.sumOf { (it.stock.coerceAtLeast(0.0) * it.costPriceCents.toDouble()).toLong() }
+        val totalSaleVal = products.sumOf { (it.stock.coerceAtLeast(0.0) * it.salePriceCents.toDouble()).toLong() }
+        val lowCount = products.count { it.stock <= it.minStock }
+        ReportPayload(
+          type = type,
+          config = config,
+          fromMs = fromMs,
+          toMs = toMs,
+          kpis = listOf(
+            ReportKpi("Total Productos", "${products.size}", navyColor),
+            ReportKpi("Stock Bajo", "$lowCount", if (lowCount > 0) redColor else greenColor),
+            ReportKpi("Valor al Costo", Formatters.formatMoney(totalCostVal, sym), blueColor),
+            ReportKpi("Valor Potencial Venta", Formatters.formatMoney(totalSaleVal, sym), greenColor),
+          ),
+          chartTitle = null,
+          chartBars = emptyList(),
+          columns = listOf("Código", "Producto", "Categoría", "Stock", "Valor Costo"),
+          columnWeights = listOf(0.9f, 1.8f, 1.1f, 0.8f, 1.1f),
+          rows = products.map { p ->
+            val v = (p.stock.coerceAtLeast(0.0) * p.costPriceCents.toDouble()).toLong()
+            listOf(
+              p.code,
+              p.name,
+              p.category,
+              Formatters.formatQuantity(p.stock),
+              Formatters.formatMoney(v, sym),
+            )
+          },
+        )
+      }
+
+      ReportType.MOVEMENTS -> ReportPayload(
+        type = type,
+        config = config,
+        fromMs = fromMs,
+        toMs = toMs,
+        kpis = listOf(
+          ReportKpi("Total Movimientos", "${movementsInRange.size}", navyColor),
+          ReportKpi("Entradas", "${movementsInRange.count { it.quantityDelta > 0 }}", greenColor),
+          ReportKpi("Salidas", "${movementsInRange.count { it.quantityDelta < 0 }}", redColor),
+        ),
+        chartTitle = null,
+        chartBars = emptyList(),
+        columns = listOf("Fecha", "Producto", "Tipo", "Delta", "Motivo"),
+        columnWeights = listOf(1.1f, 1.4f, 1.1f, 0.7f, 1.7f),
+        rows = movementsInRange.map { m ->
+          val sign = if (m.quantityDelta > 0) "+" else ""
+          listOf(
+            Formatters.formatDateTime(m.timestamp, df),
+            m.productNameSnapshot,
+            m.type.label,
+            "$sign${Formatters.formatQuantity(m.quantityDelta)}",
+            m.reason,
+          )
+        },
+      )
+
+      ReportType.CASH -> {
+        val periodIn = cashInRange.filter { it.isIncome }.sumOf { it.amountCents }
+        val periodOut = cashInRange.filter { !it.isIncome }.sumOf { it.amountCents }
+        ReportPayload(
+          type = type,
+          config = config,
+          fromMs = fromMs,
+          toMs = toMs,
+          kpis = listOf(
+            ReportKpi("Efectivo Físico Actual", Formatters.formatMoney(cashSummaryAllTime.physicalCashBalanceCents, sym), if (cashSummaryAllTime.physicalCashBalanceCents >= 0L) greenColor else redColor),
+            ReportKpi("Bancos / Transfermóvil", Formatters.formatMoney(cashSummaryAllTime.bankTransferBalanceCents, sym), blueColor),
+            ReportKpi("Cobros Tarjeta (Actual)", Formatters.formatMoney(cashSummaryAllTime.cardBalanceCents, sym), navyColor),
+            ReportKpi("Saldo Total Disponible", Formatters.formatMoney(cashSummaryAllTime.availableBalanceCents, sym), if (cashSummaryAllTime.availableBalanceCents >= 0L) greenColor else redColor),
+            ReportKpi("Entradas Período", Formatters.formatMoney(periodIn, sym), greenColor),
+            ReportKpi("Salidas Período", Formatters.formatMoney(periodOut, sym), redColor),
+          ),
+          chartTitle = "Saldo por Canal y Flujo del Período",
+          chartBars = listOf(
+            ReportChartBar("Efectivo Fís.", cashSummaryAllTime.physicalCashBalanceCents.coerceAtLeast(0L), greenColor),
+            ReportChartBar("Bancos/TM", cashSummaryAllTime.bankTransferBalanceCents.coerceAtLeast(0L), blueColor),
+            ReportChartBar("Entradas Per.", periodIn, navyColor),
+            ReportChartBar("Salidas Per.", periodOut, redColor),
+          ),
+          columns = listOf("Fecha", "Tipo", "Canal", "Descripción", "Monto"),
+          columnWeights = listOf(1.1f, 1.0f, 0.9f, 1.9f, 1.0f),
+          rows = cashInRange.map { c ->
+            val signed = if (c.isIncome) c.amountCents else -c.amountCents
+            listOf(
+              Formatters.formatDateTime(c.timestamp, df),
+              c.type.label,
+              c.paymentChannel,
+              c.description,
+              Formatters.formatMoney(signed, sym, includeSign = true),
+            )
+          },
+          footnote = "Ventas del período: Efectivo ${Formatters.formatMoney(cashSalesInRange, sym)} | Transfermóvil ${Formatters.formatMoney(transfermovilSalesInRange, sym)} | Transferencia ${Formatters.formatMoney(transferSalesInRange, sym)}",
+        )
+      }
+
+      ReportType.FINANCIAL_SUMMARY -> {
+        val invVal = products.sumOf { (it.stock.coerceAtLeast(0.0) * it.costPriceCents.toDouble()).toLong() }
+        ReportPayload(
+          type = type,
+          config = config,
+          fromMs = fromMs,
+          toMs = toMs,
+          kpis = listOf(
+            ReportKpi("Ventas del Período", Formatters.formatMoney(totalSales, sym), blueColor),
+            ReportKpi("Compras del Período", Formatters.formatMoney(totalPurchases, sym), navyColor),
+            ReportKpi("Gastos del Período", Formatters.formatMoney(totalExpenses, sym), redColor),
+            ReportKpi("Ganancia Estimada", Formatters.formatMoney(netOperatingProfit, sym), if (netOperatingProfit >= 0) greenColor else redColor),
+            ReportKpi("Efectivo Físico Caja", Formatters.formatMoney(cashSummaryAllTime.physicalCashBalanceCents, sym), if (cashSummaryAllTime.physicalCashBalanceCents >= 0L) greenColor else redColor),
+            ReportKpi("Bancos / Transfermóvil", Formatters.formatMoney(cashSummaryAllTime.bankTransferBalanceCents, sym), blueColor),
+            ReportKpi("Saldo Total Fondos", Formatters.formatMoney(cashSummaryAllTime.availableBalanceCents, sym), navyColor),
+            ReportKpi("Cuentas por Pagar", Formatters.formatMoney(accountsPayableAll, sym), if (accountsPayableAll > 0L) redColor else greenColor),
+          ),
+          chartTitle = "Resumen Comparativo del Período",
+          chartBars = listOf(
+            ReportChartBar("Ventas", totalSales, blueColor),
+            ReportChartBar("Compras", totalPurchases, navyColor),
+            ReportChartBar("Gastos", totalExpenses, redColor),
+            ReportChartBar("Ganancia", netOperatingProfit.coerceAtLeast(0L), greenColor),
+          ),
+          columns = listOf("Indicador", "Descripción", "Valor"),
+          columnWeights = listOf(1.5f, 2.3f, 1.2f),
+          rows = listOf(
+            listOf("Ventas Facturadas", "${salesInRange.size} comprobantes emitidos", Formatters.formatMoney(totalSales, sym)),
+            listOf("Costo de Ventas", "Costo de productos vendidos", Formatters.formatMoney(totalCogs, sym)),
+            listOf("Ganancia Bruta", "Ventas - Costo de ventas", Formatters.formatMoney(grossProfit, sym)),
+            listOf("Gastos Operativos", "${expensesInRange.size} egresos del período", Formatters.formatMoney(totalExpenses, sym)),
+            listOf("Ganancia Estimada", "Ganancia bruta - Gastos operativos", Formatters.formatMoney(netOperatingProfit, sym)),
+            listOf("Compras Registradas", "${purchasesInRange.size} compras a proveedores", Formatters.formatMoney(totalPurchases, sym)),
+            listOf("Cuentas por Pagar", "Compras a crédito pendientes de liquidar", Formatters.formatMoney(accountsPayableAll, sym)),
+            listOf("Efectivo Físico en Caja", "Saldo físico acumulado disponible en caja", Formatters.formatMoney(cashSummaryAllTime.physicalCashBalanceCents, sym)),
+            listOf("Bancos / Transfermóvil", "Saldo acumulado en cuentas y Transfermóvil", Formatters.formatMoney(cashSummaryAllTime.bankTransferBalanceCents, sym)),
+            listOf("Cobros con Tarjeta", "Saldo acumulado en canal tarjeta", Formatters.formatMoney(cashSummaryAllTime.cardBalanceCents, sym)),
+            listOf("Total Fondos Disponibles", "Efectivo físico + bancos/Transfermóvil + tarjeta", Formatters.formatMoney(cashSummaryAllTime.availableBalanceCents, sym)),
+            listOf("Valor de Inventario", "${products.size} productos al costo promedio", Formatters.formatMoney(invVal, sym)),
+          ),
+        )
+      }
+    }
+  }
+}

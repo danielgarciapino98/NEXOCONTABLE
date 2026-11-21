@@ -1,0 +1,514 @@
+package com.example.ui.screens
+
+import android.net.Uri
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Inventory2
+import androidx.compose.material.icons.outlined.QrCodeScanner
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.SwapVert
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.core.Formatters
+import com.example.data.local.MovementType
+import com.example.data.local.ProductEntity
+import com.example.ui.NexoAppState
+import com.example.ui.components.BarcodeScannerDialog
+import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.ProductThumbnail
+import com.example.ui.components.StatusPill
+import com.example.ui.theme.JetBrainsMonoFamily
+import com.example.ui.theme.LocalNexoColors
+import java.io.File
+
+@Composable
+fun InventoryScreen(
+  state: NexoAppState,
+  isBusy: Boolean,
+  initialLowStockOnly: Boolean,
+  externalNewProductCode: String? = null,
+  onClearExternalNewProductCode: () -> Unit = {},
+  onCreateTempCameraUri: () -> Pair<Uri, File>? = { null },
+  onSaveProductImageUri: (Uri, (String) -> Unit) -> Unit = { _, _ -> },
+  onSaveProductImageFile: (File, (String) -> Unit) -> Unit = { _, _ -> },
+  onSaveProduct: (
+    existingId: Long?,
+    code: String,
+    name: String,
+    description: String,
+    category: String,
+    costPriceCents: Long,
+    salePriceCents: Long,
+    initialStock: Double,
+    minStock: Double,
+    imagePath: String?,
+    keepExistingImageWhenNull: Boolean,
+    onSaved: () -> Unit,
+  ) -> Unit,
+  onRecordMovement: (
+    productId: Long,
+    type: MovementType,
+    quantity: Double,
+    reason: String,
+    allowNegativeAuthorized: Boolean,
+    onDone: () -> Unit,
+  ) -> Unit,
+  onVerifyAdminPassword: suspend (String) -> Boolean,
+) {
+  val nexo = LocalNexoColors.current
+  val sym = state.config?.currencySymbol ?: "CUP "
+  val df = state.config?.dateFormatPattern ?: "dd/MM/yyyy"
+  val canWrite = state.licenseStatus.canWrite
+
+  var selectedTab by remember { mutableIntStateOf(0) }
+  var searchQuery by remember { mutableStateOf("") }
+  var selectedCategory by remember { mutableStateOf("Todas") }
+  var lowStockOnly by remember(initialLowStockOnly) { mutableStateOf(initialLowStockOnly) }
+
+  var editingProduct by remember { mutableStateOf<ProductEntity?>(null) }
+  var showCreateDialog by remember { mutableStateOf(false) }
+  var prefillCodeForNew by remember { mutableStateOf("") }
+  var movementTargetProduct by remember { mutableStateOf<ProductEntity?>(null) }
+  var showSearchScanner by remember { mutableStateOf(false) }
+
+  LaunchedEffect(externalNewProductCode) {
+    if (!externalNewProductCode.isNullOrBlank()) {
+      selectedTab = 0
+      editingProduct = null
+      prefillCodeForNew = externalNewProductCode
+      showCreateDialog = true
+      onClearExternalNewProductCode()
+    }
+  }
+
+  val categories = remember(state.products) {
+    listOf("Todas") + state.products.map { it.category }.distinct().sorted()
+  }
+
+  val filteredProducts = remember(state.products, searchQuery, selectedCategory, lowStockOnly) {
+    val q = searchQuery.trim().lowercase()
+    state.products.filter { p ->
+      val matchQuery = q.isEmpty() ||
+        p.name.lowercase().contains(q) ||
+        p.code.lowercase().contains(q) ||
+        p.category.lowercase().contains(q)
+      val matchCat = selectedCategory == "Todas" || p.category == selectedCategory
+      val matchLow = !lowStockOnly || p.stock <= p.minStock
+      matchQuery && matchCat && matchLow
+    }
+  }
+
+  val totalCostValue = remember(state.products) {
+    state.products.sumOf { (it.stock.coerceAtLeast(0.0) * it.costPriceCents.toDouble()).toLong() }
+  }
+  val totalSaleValue = remember(state.products) {
+    state.products.sumOf { (it.stock.coerceAtLeast(0.0) * it.salePriceCents.toDouble()).toLong() }
+  }
+
+  Scaffold(
+    floatingActionButton = {
+      if (selectedTab == 0 && canWrite) {
+        FloatingActionButton(
+          onClick = {
+            editingProduct = null
+            prefillCodeForNew = ""
+            showCreateDialog = true
+          },
+          containerColor = MaterialTheme.colorScheme.primary,
+          modifier = Modifier.testTag("add_product_fab"),
+        ) {
+          Icon(Icons.Outlined.Add, contentDescription = "Nuevo producto")
+        }
+      }
+    },
+  ) { innerPadding ->
+    Column(
+      modifier = Modifier
+        .fillMaxSize()
+        .padding(innerPadding),
+    ) {
+      TabRow(selectedTabIndex = selectedTab) {
+        Tab(
+          selected = selectedTab == 0,
+          onClick = { selectedTab = 0 },
+          text = { Text("Productos (${state.products.size})") },
+          modifier = Modifier.testTag("inventory_tab_products"),
+        )
+        Tab(
+          selected = selectedTab == 1,
+          onClick = { selectedTab = 1 },
+          text = { Text("Movimientos (${state.movements.size})") },
+          modifier = Modifier.testTag("inventory_tab_movements"),
+        )
+      }
+
+      if (selectedTab == 0) {
+        LazyColumn(
+          modifier = Modifier.fillMaxSize(),
+          contentPadding = PaddingValues(16.dp),
+          verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+          item {
+            Card(
+              shape = MaterialTheme.shapes.medium,
+              colors = CardDefaults.cardColors(containerColor = nexo.navy),
+            ) {
+              Row(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .padding(14.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+              ) {
+                Column {
+                  Text(
+                    text = "Valor del Inventario (Costo)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color(0xFFCBD5E1),
+                  )
+                  Text(
+                    text = Formatters.formatMoney(totalCostValue, sym),
+                    style = MaterialTheme.typography.titleLarge,
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
+                  )
+                }
+                Column(horizontalAlignment = Alignment.End) {
+                  Text(
+                    text = "Valor Potencial Venta",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color(0xFFCBD5E1),
+                  )
+                  Text(
+                    text = Formatters.formatMoney(totalSaleValue, sym),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = nexo.profitContainer,
+                    fontWeight = FontWeight.Bold,
+                  )
+                }
+              }
+            }
+          }
+
+          item {
+            OutlinedTextField(
+              value = searchQuery,
+              onValueChange = { searchQuery = it },
+              placeholder = { Text("Buscar por código, nombre o categoría...") },
+              leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
+              trailingIcon = {
+                IconButton(
+                  onClick = { showSearchScanner = true },
+                  modifier = Modifier.testTag("inventory_scan_search_button"),
+                ) {
+                  Icon(Icons.Outlined.QrCodeScanner, contentDescription = "Escanear código")
+                }
+              },
+              singleLine = true,
+              modifier = Modifier.fillMaxWidth().testTag("product_search_input"),
+            )
+          }
+
+          item {
+            Row(
+              modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              FilterChip(
+                selected = lowStockOnly,
+                onClick = { lowStockOnly = !lowStockOnly },
+                label = { Text("Poco inventario") },
+              )
+              categories.forEach { cat ->
+                FilterChip(
+                  selected = selectedCategory == cat,
+                  onClick = { selectedCategory = cat },
+                  label = { Text(cat) },
+                )
+              }
+            }
+          }
+
+          if (filteredProducts.isEmpty()) {
+            item {
+              EmptyStateCard(
+                icon = Icons.Outlined.Inventory2,
+                title = "Sin productos que mostrar",
+                description = "Toca el botón + para registrar productos sin límite de cantidad.",
+              )
+            }
+          } else {
+            items(filteredProducts, key = { it.id }) { product ->
+              val isOutOfStock = product.stock <= 0.0
+              val isLow = product.stock <= product.minStock
+              val isNegative = product.stock < 0.0
+              Card(
+                shape = MaterialTheme.shapes.medium,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(
+                  1.dp,
+                  if (isNegative || isOutOfStock) nexo.loss else if (isLow) nexo.warning else nexo.cardBorder,
+                ),
+              ) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                  Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                  ) {
+                    ProductThumbnail(
+                      imagePath = product.imagePath,
+                      contentDescription = "Foto de ${product.name}",
+                      size = 52.dp,
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                      Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                          text = product.code,
+                          style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                          color = nexo.mediumBlue,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                          text = product.category,
+                          style = MaterialTheme.typography.labelSmall,
+                          color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                      }
+                      Text(
+                        text = product.name,
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                      )
+                      if (product.description.isNotBlank()) {
+                        Text(
+                          text = product.description,
+                          style = MaterialTheme.typography.bodySmall,
+                          color = MaterialTheme.colorScheme.onSurfaceVariant,
+                          maxLines = 1,
+                          overflow = TextOverflow.Ellipsis,
+                        )
+                      }
+                    }
+
+                    Spacer(Modifier.width(6.dp))
+                    StatusPill(
+                      text = when {
+                        isOutOfStock -> "Agotado (${Formatters.formatQuantity(product.stock)})"
+                        else -> "Stock: ${Formatters.formatQuantity(product.stock)}"
+                      },
+                      color = when {
+                        isNegative || isOutOfStock -> nexo.loss
+                        isLow -> nexo.warning
+                        else -> nexo.profit
+                      },
+                      containerColor = when {
+                        isNegative || isOutOfStock -> nexo.lossContainer
+                        isLow -> nexo.warningContainer
+                        else -> nexo.profitContainer
+                      },
+                    )
+                  }
+
+                  Spacer(Modifier.height(10.dp))
+                  Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                  ) {
+                    Column {
+                      Text(
+                        text = "Costo: ${Formatters.formatMoney(product.costPriceCents, sym)}  •  Venta: ${Formatters.formatMoney(product.salePriceCents, sym)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                      )
+                      Text(
+                        text = "Mínimo: ${Formatters.formatQuantity(product.minStock)}" +
+                          if (isOutOfStock) "  •  Oculto en POS hasta reponer" else "",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (isOutOfStock) nexo.loss else MaterialTheme.colorScheme.onSurfaceVariant,
+                      )
+                    }
+                    if (canWrite) {
+                      Row {
+                        IconButton(onClick = { movementTargetProduct = product }) {
+                          Icon(Icons.Outlined.SwapVert, contentDescription = "Ajustar o reponer inventario")
+                        }
+                        IconButton(onClick = { editingProduct = product }) {
+                          Icon(Icons.Outlined.Edit, contentDescription = "Editar producto")
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+          item { Spacer(Modifier.height(72.dp)) }
+        }
+      } else {
+        LazyColumn(
+          modifier = Modifier.fillMaxSize(),
+          contentPadding = PaddingValues(16.dp),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          if (state.movements.isEmpty()) {
+            item {
+              EmptyStateCard(
+                icon = Icons.Outlined.SwapVert,
+                title = "Sin movimientos registrados",
+                description = "Cada venta, compra, entrada, pérdida o ajuste queda registrado aquí.",
+              )
+            }
+          } else {
+            items(state.movements, key = { it.id }) { mv ->
+              val positive = mv.quantityDelta >= 0.0
+              Card(
+                shape = MaterialTheme.shapes.small,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, nexo.cardBorder),
+              ) {
+                Row(
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(12.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                ) {
+                  Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                      text = "${mv.productNameSnapshot} (${mv.productCodeSnapshot})",
+                      style = MaterialTheme.typography.titleSmall,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                      text = "${mv.type.label} • ${mv.reason}",
+                      style = MaterialTheme.typography.bodySmall,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                      text = "${Formatters.formatDateTime(mv.timestamp, df)} • Stock: ${Formatters.formatQuantity(mv.previousStock)} -> ${Formatters.formatQuantity(mv.newStock)}",
+                      style = MaterialTheme.typography.labelSmall,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                  }
+                  Spacer(Modifier.width(8.dp))
+                  Text(
+                    text = "${if (positive) "+" else ""}${Formatters.formatQuantity(mv.quantityDelta)}",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = if (positive) nexo.profit else nexo.loss,
+                  )
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  if (showSearchScanner) {
+    BarcodeScannerDialog(
+      title = "Buscar Producto por Código",
+      onDismiss = { showSearchScanner = false },
+      onCodeScanned = { scanned ->
+        showSearchScanner = false
+        searchQuery = scanned
+      },
+    )
+  }
+
+  if (showCreateDialog || editingProduct != null) {
+    ProductFormDialog(
+      existing = editingProduct,
+      prefillCode = prefillCodeForNew,
+      existingProducts = state.products,
+      currencySymbol = sym,
+      isBusy = isBusy,
+      onCreateTempCameraUri = onCreateTempCameraUri,
+      onSaveProductImageUri = onSaveProductImageUri,
+      onSaveProductImageFile = onSaveProductImageFile,
+      onDismiss = {
+        showCreateDialog = false
+        editingProduct = null
+        prefillCodeForNew = ""
+      },
+      onSave = { code, name, desc, cat, costCents, saleCents, stock, minStock, imagePath, keepExisting ->
+        onSaveProduct(
+          editingProduct?.id,
+          code,
+          name,
+          desc,
+          cat,
+          costCents,
+          saleCents,
+          stock,
+          minStock,
+          imagePath,
+          keepExisting,
+        ) {
+          showCreateDialog = false
+          editingProduct = null
+          prefillCodeForNew = ""
+        }
+      },
+    )
+  }
+
+  movementTargetProduct?.let { target ->
+    InventoryMovementDialog(
+      product = target,
+      isBusy = isBusy,
+      onDismiss = { movementTargetProduct = null },
+      onConfirm = { type, qty, reason, allowNeg ->
+        onRecordMovement(target.id, type, qty, reason, allowNeg) {
+          movementTargetProduct = null
+        }
+      },
+      onVerifyAdminPassword = onVerifyAdminPassword,
+    )
+  }
+}
