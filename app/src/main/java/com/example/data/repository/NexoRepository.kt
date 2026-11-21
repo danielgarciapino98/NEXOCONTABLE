@@ -3,7 +3,6 @@ package com.example.data.repository
 import androidx.room.withTransaction
 import com.example.core.DEFAULT_CUP_DENOMINATIONS
 import com.example.core.Formatters
-import com.example.core.ImportSummary
 import com.example.core.LicenseCodeVault
 import com.example.core.LicenseContract
 import com.example.core.LicenseStatus
@@ -434,9 +433,6 @@ class NexoRepository(
     val vault = licenseVault ?: throw BusinessRuleException("La reserva de códigos no está disponible.")
     vault.requestNextCode().getOrElse { throw BusinessRuleException(it.message ?: "No se pudo solicitar un código.") }
   }
-
-  suspend fun importLicenseCodes(rawText: String): Result<ImportSummary> = licenseVault?.importCodes(rawText)
-    ?: Result.failure(BusinessRuleException("La reserva de códigos no está disponible."))
 
   suspend fun saveProduct(
     existingId: Long?,

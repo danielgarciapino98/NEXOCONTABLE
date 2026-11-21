@@ -48,22 +48,13 @@ data class LicenseReserveState(
   val hasAvailableCodes: Boolean get() = imported && availableCount > 0
 }
 
-data class ImportSummary(
-  val linesRead: Int,
-  val validCodes: Int,
-  val invalidLines: Int,
-  val duplicateNumbers: Int,
-  val duplicateValues: Int,
-)
-
-class LicenseImportException(message: String, val summary: ImportSummary) : IllegalStateException(message)
-
 /**
  * Bóveda local de licencias.
  *
- * - El archivo privado del propietario se importa una vez y se valida (300 líneas, 1..300, 16 caracteres alfanuméricos).
- * - Los códigos se guardan cifrados (AES/GCM con clave de Android Keystore cuando está disponible).
+ * - Los 300 códigos vienen embebidos en el APK (ofuscados) y se guardan cifrados
+ *   en DataStore con AES/GCM y clave de Android Keystore cuando está disponible.
  * - La UI solo ve números de línea; nunca códigos completos.
+ * - El usuario solicita un número, contacta al propietario, pega el código y se activa un mes.
  * - Los números usados persisten en DataStore, separados de la base de datos comercial.
  */
 class LicenseCodeVault(private val context: Context) {
@@ -73,7 +64,6 @@ class LicenseCodeVault(private val context: Context) {
     const val TRIAL_DURATION_MS = 7L * 24L * 60L * 60L * 1000L
     private const val KEY_ALIAS = "nexo_license_reserve_key_v1"
     private const val KEYSTORE = "AndroidKeyStore"
-    private val LINE_REGEX = Regex("^\\s*(\\d{1,3})\\.\\s+([A-Za-z0-9]{16})\\s*$")
 
     private val KEY_ENCRYPTED = stringPreferencesKey("encrypted_reserve")
     private val KEY_USED = stringPreferencesKey("used_code_numbers")
@@ -82,7 +72,6 @@ class LicenseCodeVault(private val context: Context) {
     private val KEY_EXPIRES = longPreferencesKey("license_expires_at")
     private val KEY_MAX_SEEN = longPreferencesKey("license_max_seen_ms")
     private val KEY_TRIAL = longPreferencesKey("license_trial_started_at")
-    private val KEY_IMPORTED_AT = longPreferencesKey("license_imported_at")
   }
 
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -104,21 +93,25 @@ class LicenseCodeVault(private val context: Context) {
     mutex.withLock {
       val prefs = context.licenseDataStore.data.first()
       val encrypted = prefs[KEY_ENCRYPTED]
+      var loaded = false
       if (!encrypted.isNullOrBlank()) {
         try {
           codes = decrypt(encrypted).let { json ->
             val arr = JSONArray(json)
             List(arr.length()) { i -> arr.getString(i) }
           }
+          loaded = codes.size == EXPECTED_CODES
         } catch (_: Exception) {
-          codes = emptyList()
+          loaded = false
         }
       }
-      usedNumbers = parseNumbers(prefs[KEY_USED])
-      if (codes.size != EXPECTED_CODES) {
-        codes = emptyList()
-        usedNumbers = emptySet()
+      if (!loaded) {
+        codes = EmbeddedLicenseCodes.all()
+        val arr = JSONArray()
+        codes.forEach { arr.put(it) }
+        context.licenseDataStore.edit { it[KEY_ENCRYPTED] = encrypt(arr.toString()) }
       }
+      usedNumbers = parseNumbers(prefs[KEY_USED])
       var trialStart = prefs[KEY_TRIAL] ?: 0L
       if (trialStart <= 0L) {
         trialStart = System.currentTimeMillis()
@@ -157,84 +150,8 @@ class LicenseCodeVault(private val context: Context) {
     )
   }
 
-  /** Importa y valida el archivo privado. Devuelve solo contadores, nunca los códigos. */
-  suspend fun importCodes(rawText: String): Result<ImportSummary> = withContext(Dispatchers.IO) {
-    runCatching {
-      val lines = rawText.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
-      val parsed = mutableListOf<Pair<Int, String>>()
-      var invalid = 0
-      lines.forEach { line ->
-        val match = LINE_REGEX.matchEntire(line)
-        if (match == null) {
-          invalid++
-        } else {
-          parsed += match.groupValues[1].toInt() to match.groupValues[2].uppercase()
-        }
-      }
-
-      val dupNumbers = parsed.groupingBy { it.first }.eachCount().count { it.value > 1 }
-      val dupValues = parsed.groupingBy { it.second }.eachCount().count { it.value > 1 }
-      val expectedNumbers = (1..EXPECTED_CODES).toSet()
-      val actualNumbers = parsed.map { it.first }.toSet()
-      val missing = expectedNumbers - actualNumbers
-      val invalidNumbers = actualNumbers - expectedNumbers
-
-      val summary = ImportSummary(
-        linesRead = lines.size,
-        validCodes = parsed.size - dupNumbers,
-        invalidLines = invalid + invalidNumbers.size + missing.size,
-        duplicateNumbers = dupNumbers,
-        duplicateValues = dupValues,
-      )
-
-      if (lines.size != EXPECTED_CODES || parsed.size != EXPECTED_CODES ||
-        invalid > 0 || dupNumbers > 0 || dupValues > 0 ||
-        missing.isNotEmpty() || invalidNumbers.isNotEmpty()
-      ) {
-        throw LicenseImportException(buildImportErrorMessage(summary), summary)
-      }
-
-      val ordered = parsed.sortedBy { it.first }.map { it.second }
-      val arr = JSONArray()
-      ordered.forEach { arr.put(it) }
-      val encrypted = encrypt(arr.toString())
-      val now = System.currentTimeMillis()
-
-      mutex.withLock {
-        context.licenseDataStore.edit { prefs ->
-          prefs[KEY_ENCRYPTED] = encrypted
-          prefs[KEY_IMPORTED_AT] = now
-          if (prefs[KEY_TRIAL] == null || prefs[KEY_TRIAL] == 0L) prefs[KEY_TRIAL] = now
-          prefs.remove(KEY_REQUESTED)
-          // Los números ya usados se conservan: reimportar no permite reutilizar códigos.
-        }
-        codes = ordered
-        publishStateLocked(
-          imported = true,
-          requested = null,
-          activatedAt = readPref(KEY_ACTIVATED),
-          expiresAt = readPref(KEY_EXPIRES),
-          trialStartedAt = prefsValue(KEY_TRIAL) ?: now,
-          maxSeen = prefsValue(KEY_MAX_SEEN) ?: now,
-        )
-      }
-      summary
-    }
-  }
-
-  private suspend fun readPref(key: androidx.datastore.preferences.core.Preferences.Key<Long>): Long? =
-    context.licenseDataStore.data.first()[key]
-
   private suspend fun prefsValue(key: androidx.datastore.preferences.core.Preferences.Key<Long>): Long? =
     context.licenseDataStore.data.first()[key]
-
-  private fun buildImportErrorMessage(s: ImportSummary): String = when {
-    s.linesRead != EXPECTED_CODES -> "El archivo debe contener exactamente $EXPECTED_CODES líneas (tiene ${s.linesRead})."
-    s.invalidLines > 0 -> "El archivo tiene ${s.invalidLines} línea(s) inválida(s). Deben tener formato 'n. código' con 16 caracteres."
-    s.duplicateNumbers > 0 -> "El archivo tiene números de línea repetidos."
-    s.duplicateValues > 0 -> "El archivo tiene códigos repetidos."
-    else -> "El archivo no es una reserva de códigos válida."
-  }
 
   /** Elige un número de línea aleatorio nunca usado. Devuelve solo el número. */
   suspend fun requestNextCode(): Result<Int> = withContext(Dispatchers.IO) {

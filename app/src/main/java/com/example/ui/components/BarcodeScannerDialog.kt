@@ -4,19 +4,18 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.media.AudioManager
 import android.media.ToneGenerator
-import android.util.Size
-import android.view.MotionEvent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageAnalysis
-import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
+import androidx.camera.core.TorchState
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,7 +36,6 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AddCircleOutline
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.FlashOff
-import androidx.camera.core.TorchState
 import androidx.compose.material.icons.outlined.FlashOn
 import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.Remove
@@ -59,14 +57,15 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -79,14 +78,11 @@ import com.example.core.Formatters
 import com.example.data.local.ProductEntity
 import com.example.ui.SaleCartEntry
 import com.example.ui.theme.LocalNexoColors
-import com.google.zxing.BarcodeFormat
-import com.google.zxing.BinaryBitmap
-import com.google.zxing.DecodeHintType
-import com.google.zxing.MultiFormatReader
-import com.google.zxing.PlanarYUVLuminanceSource
-import com.google.zxing.RGBLuminanceSource
-import com.google.zxing.common.GlobalHistogramBinarizer
-import com.google.zxing.common.HybridBinarizer
+import com.google.mlkit.vision.barcode.BarcodeScanner
+import com.google.mlkit.vision.barcode.BarcodeScannerOptions
+import com.google.mlkit.vision.barcode.BarcodeScanning
+import com.google.mlkit.vision.barcode.common.Barcode
+import com.google.mlkit.vision.common.InputImage
 import kotlinx.coroutines.delay
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -94,187 +90,21 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
-/**
- * Pure offline ZXing barcode + QR decoder that rotates CameraX YUV luminance planes
- * properly for portrait/landscape 1D barcodes (EAN-13, EAN-8, UPC-A, UPC-E, CODE-128, CODE-39, ITF)
- * and QR codes, retrying central bands and GlobalHistogramBinarizer for challenging lighting.
- */
-object BarcodeDecoder {
-  val SUPPORTED_FORMATS = listOf(
-    BarcodeFormat.EAN_13,
-    BarcodeFormat.EAN_8,
-    BarcodeFormat.UPC_A,
-    BarcodeFormat.UPC_E,
-    BarcodeFormat.CODE_128,
-    BarcodeFormat.CODE_39,
-    BarcodeFormat.ITF,
-    BarcodeFormat.QR_CODE,
-  )
-
-  fun createReader(): MultiFormatReader = MultiFormatReader().apply {
-    setHints(
-      mapOf(
-        DecodeHintType.POSSIBLE_FORMATS to SUPPORTED_FORMATS,
-        DecodeHintType.TRY_HARDER to true,
-        DecodeHintType.ALSO_INVERTED to true,
-      )
-    )
-  }
-
-  fun extractCompactLuminance(
-    planeData: ByteArray,
-    rowStride: Int,
-    width: Int,
-    height: Int,
-  ): ByteArray {
-    if (width <= 0 || height <= 0) return ByteArray(0)
-    if (rowStride == width && planeData.size >= width * height) {
-      return planeData.copyOf(width * height)
-    }
-    val out = ByteArray(width * height)
-    val safeWidth = width.coerceAtMost(rowStride.coerceAtLeast(width))
-    for (row in 0 until height) {
-      val srcOffset = row * rowStride
-      if (srcOffset >= planeData.size) break
-      val copyLen = safeWidth.coerceAtMost(planeData.size - srcOffset)
-      System.arraycopy(planeData, srcOffset, out, row * width, copyLen)
-    }
-    return out
-  }
-
-  fun rotateYuv90CW(data: ByteArray, width: Int, height: Int): ByteArray {
-    val out = ByteArray(width * height)
-    for (y in 0 until height) {
-      val rowStart = y * width
-      val targetCol = height - 1 - y
-      for (x in 0 until width) {
-        out[x * height + targetCol] = data[rowStart + x]
-      }
-    }
-    return out
-  }
-
-  fun rotateYuv270CW(data: ByteArray, width: Int, height: Int): ByteArray {
-    val out = ByteArray(width * height)
-    for (y in 0 until height) {
-      val rowStart = y * width
-      for (x in 0 until width) {
-        out[(width - 1 - x) * height + y] = data[rowStart + x]
-      }
-    }
-    return out
-  }
-
-  fun rotateYuv180(data: ByteArray): ByteArray {
-    val out = ByteArray(data.size)
-    val last = data.size - 1
-    for (i in data.indices) {
-      out[last - i] = data[i]
-    }
-    return out
-  }
-
-  fun decodeYuvLuminance(
-    yuvBytes: ByteArray,
-    width: Int,
-    height: Int,
-    rotationDegrees: Int,
-    rowStride: Int = width,
-    reader: MultiFormatReader = createReader(),
-  ): String? {
-    if (width <= 0 || height <= 0 || yuvBytes.isEmpty()) return null
-    val compact = extractCompactLuminance(yuvBytes, rowStride, width, height)
-    val normalizedRot = ((rotationDegrees % 360) + 360) % 360
-
-    val primary: Triple<ByteArray, Int, Int>
-    val secondary: Triple<ByteArray, Int, Int>
-    when (normalizedRot) {
-      90 -> {
-        primary = Triple(rotateYuv90CW(compact, width, height), height, width)
-        secondary = Triple(compact, width, height)
-      }
-      270 -> {
-        primary = Triple(rotateYuv270CW(compact, width, height), height, width)
-        secondary = Triple(compact, width, height)
-      }
-      180 -> {
-        primary = Triple(rotateYuv180(compact), width, height)
-        secondary = Triple(rotateYuv90CW(compact, width, height), height, width)
-      }
-      else -> {
-        primary = Triple(compact, width, height)
-        secondary = Triple(rotateYuv90CW(compact, width, height), height, width)
-      }
-    }
-
-    val candidates = listOf(primary, secondary)
-    for ((bytes, w, h) in candidates) {
-      // 1. Central horizontal scan band (dramatically improves 1D barcode edge contrast)
-      val bandTop = (h * 0.22f).toInt().coerceIn(0, (h - 2).coerceAtLeast(0))
-      val bandHeight = (h * 0.56f).toInt().coerceIn(1, h - bandTop)
-      decodeLuminanceRegion(bytes, w, h, 0, bandTop, w, bandHeight, reader)?.let { return it }
-
-      // 2. Full frame fallback (covers QR & off-center barcodes)
-      decodeLuminanceRegion(bytes, w, h, 0, 0, w, h, reader)?.let { return it }
-    }
-    return null
-  }
-
-  private fun decodeLuminanceRegion(
-    data: ByteArray,
-    dataWidth: Int,
-    dataHeight: Int,
-    left: Int,
-    top: Int,
-    cropWidth: Int,
-    cropHeight: Int,
-    reader: MultiFormatReader,
-  ): String? {
-    val source = PlanarYUVLuminanceSource(
-      data,
-      dataWidth,
-      dataHeight,
-      left,
-      top,
-      cropWidth,
-      cropHeight,
-      false,
-    )
-    val hybridResult = runCatching {
-      reader.decodeWithState(BinaryBitmap(HybridBinarizer(source)))
-    }.getOrNull()
-    reader.reset()
-    if (hybridResult != null && hybridResult.text.isNotBlank()) {
-      return hybridResult.text.trim()
-    }
-
-    val globalResult = runCatching {
-      reader.decodeWithState(BinaryBitmap(GlobalHistogramBinarizer(source)))
-    }.getOrNull()
-    reader.reset()
-    return globalResult?.text?.trim()?.takeIf { it.isNotBlank() }
-  }
-
-  fun decodeArgbPixels(
-    pixels: IntArray,
-    width: Int,
-    height: Int,
-    reader: MultiFormatReader = createReader(),
-  ): String? {
-    val source = RGBLuminanceSource(width, height, pixels)
-    val hybrid = runCatching {
-      reader.decodeWithState(BinaryBitmap(HybridBinarizer(source)))
-    }.getOrNull()
-    reader.reset()
-    if (hybrid != null && hybrid.text.isNotBlank()) return hybrid.text.trim()
-
-    val global = runCatching {
-      reader.decodeWithState(BinaryBitmap(GlobalHistogramBinarizer(source)))
-    }.getOrNull()
-    reader.reset()
-    return global?.text?.trim()?.takeIf { it.isNotBlank() }
-  }
-}
+private val BARCODE_FORMATS = intArrayOf(
+  Barcode.FORMAT_EAN_8,
+  Barcode.FORMAT_EAN_13,
+  Barcode.FORMAT_UPC_A,
+  Barcode.FORMAT_UPC_E,
+  Barcode.FORMAT_CODE_128,
+  Barcode.FORMAT_CODE_39,
+  Barcode.FORMAT_CODE_93,
+  Barcode.FORMAT_ITF,
+  Barcode.FORMAT_CODABAR,
+  Barcode.FORMAT_QR_CODE,
+  Barcode.FORMAT_DATA_MATRIX,
+  Barcode.FORMAT_PDF417,
+  Barcode.FORMAT_AZTEC,
+)
 
 @Composable
 fun BarcodeScannerDialog(
@@ -301,12 +131,18 @@ fun BarcodeScannerDialog(
   var cameraError by remember { mutableStateOf<String?>(null) }
   var torchEnabled by remember { mutableStateOf(false) }
 
-  // Continuous POS mode state
   var lastScannedCode by remember { mutableStateOf<String?>(null) }
   var flashTick by remember { mutableIntStateOf(0) }
   var isFlashing by remember { mutableStateOf(false) }
   var posQtyInput by remember { mutableStateOf("1") }
   var statusFeedback by remember { mutableStateOf<String?>(null) }
+
+  val toneGenerator = remember {
+    runCatching { ToneGenerator(AudioManager.STREAM_MUSIC, 85) }.getOrNull()
+  }
+  DisposableEffect(toneGenerator) {
+    onDispose { toneGenerator?.release() }
+  }
 
   val permissionLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.RequestPermission(),
@@ -332,16 +168,16 @@ fun BarcodeScannerDialog(
   val handleDetectedCode: (String) -> Unit = { scannedRaw ->
     val clean = scannedRaw.trim()
     if (clean.isNotEmpty()) {
-      playScanBeep()
+      runCatching {
+        toneGenerator?.startTone(ToneGenerator.TONE_PROP_BEEP, 130)
+      }
       flashTick += 1
       if (continuousPosMode) {
         lastScannedCode = clean
         posQtyInput = "1"
         statusFeedback = null
-        onCodeScanned(clean)
-      } else {
-        onCodeScanned(clean)
       }
+      onCodeScanned(clean)
     }
   }
 
@@ -381,27 +217,17 @@ fun BarcodeScannerDialog(
           Box(
             modifier = Modifier
               .fillMaxWidth()
-              .height(210.dp)
+              .height(230.dp)
               .clip(RoundedCornerShape(12.dp)),
             contentAlignment = Alignment.Center,
           ) {
-            OfflineCameraBarcodeView(
+            MlKitCameraView(
               continuousMode = continuousPosMode,
               torchEnabled = torchEnabled,
               onScanned = handleDetectedCode,
               onError = { cameraError = it },
             )
-            Surface(
-              shape = RoundedCornerShape(8.dp),
-              border = BorderStroke(
-                width = if (isFlashing) 4.dp else 2.dp,
-                color = if (isFlashing) Color(0xFF34D399) else Color(0xFF10B981),
-              ),
-              color = if (isFlashing) Color(0xFF10B981).copy(alpha = 0.18f) else Color.Transparent,
-              modifier = Modifier
-                .fillMaxWidth(0.82f)
-                .height(96.dp),
-            ) {}
+            ReticleOverlay(isFlashing = isFlashing)
             IconButton(
               onClick = { torchEnabled = !torchEnabled },
               modifier = Modifier
@@ -423,7 +249,9 @@ fun BarcodeScannerDialog(
             }
           }
           Text(
-            text = "Apunta a códigos 1D (EAN/UPC/Code128) o QR. Toca la pantalla para enfocar (100% sin conexión).",
+            text = "Coloca el código dentro de la retícula. Toca la pantalla para enfocar. " +
+              "Lee EAN-8/13, UPC-A/E, Code 128/39/93, ITF, Codabar, QR, Data Matrix, PDF417 y Aztec. " +
+              "Funciona 100% sin conexión.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
@@ -641,15 +469,31 @@ fun BarcodeScannerDialog(
   )
 }
 
-private fun playScanBeep() {
-  runCatching {
-    val tg = ToneGenerator(AudioManager.STREAM_MUSIC, 85)
-    tg.startTone(ToneGenerator.TONE_PROP_BEEP, 130)
+@Composable
+private fun ReticleOverlay(isFlashing: Boolean) {
+  val color = if (isFlashing) Color(0xFF34D399) else Color.White.copy(alpha = 0.9f)
+  Canvas(modifier = Modifier.fillMaxSize(0.86f)) {
+    val w = size.width
+    val h = size.height
+    val corner = 28.dp.toPx()
+    val stroke = Stroke(width = 3.dp.toPx())
+    // Esquinas
+    drawLine(color, Offset(0f, corner), Offset(0f, 0f), stroke)
+    drawLine(color, Offset(0f, 0f), Offset(corner, 0f), stroke)
+    drawLine(color, Offset(w - corner, 0f), Offset(w, 0f), stroke)
+    drawLine(color, Offset(w, 0f), Offset(w, corner), stroke)
+    drawLine(color, Offset(0f, h - corner), Offset(0f, h), stroke)
+    drawLine(color, Offset(0f, h), Offset(corner, h), stroke)
+    drawLine(color, Offset(w - corner, h), Offset(w, h), stroke)
+    drawLine(color, Offset(w, h), Offset(w, h - corner), stroke)
+    // Cruz central
+    drawLine(color, Offset(w / 2f - 16.dp.toPx(), h / 2f), Offset(w / 2f + 16.dp.toPx(), h / 2f), stroke)
+    drawLine(color, Offset(w / 2f, h / 2f - 16.dp.toPx()), Offset(w / 2f, h / 2f + 16.dp.toPx()), stroke)
   }
 }
 
 @Composable
-private fun OfflineCameraBarcodeView(
+private fun MlKitCameraView(
   continuousMode: Boolean,
   torchEnabled: Boolean,
   onScanned: (String) -> Unit,
@@ -657,21 +501,23 @@ private fun OfflineCameraBarcodeView(
 ) {
   val context = LocalContext.current
   val lifecycleOwner = LocalLifecycleOwner.current
-  val analyzerExecutor = remember { Executors.newSingleThreadExecutor() }
-  val deliveredSingle = remember { AtomicBoolean(false) }
+  val scanner: BarcodeScanner = remember {
+    val options = BarcodeScannerOptions.Builder()
+      .setBarcodeFormats(*BARCODE_FORMATS)
+      .build()
+    BarcodeScanning.getClient(options)
+  }
   val lastCodeRef = remember { AtomicReference<String?>(null) }
   val lastCodeTimeRef = remember { AtomicLong(0L) }
+  val deliveredSingle = remember { AtomicBoolean(false) }
   var boundCamera by remember { mutableStateOf<Camera?>(null) }
-
-  val reader = remember { BarcodeDecoder.createReader() }
 
   val previewView = remember {
     PreviewView(context).apply {
       implementationMode = PreviewView.ImplementationMode.COMPATIBLE
       setOnTouchListener { view, event ->
-        if (event.action == MotionEvent.ACTION_UP) {
-          val cam = boundCamera
-          if (cam != null) {
+        if (event.action == android.view.MotionEvent.ACTION_UP) {
+          boundCamera?.let { cam ->
             val point = meteringPointFactory.createPoint(event.x, event.y)
             val action = FocusMeteringAction.Builder(point, FocusMeteringAction.FLAG_AF)
               .setAutoCancelDuration(3, TimeUnit.SECONDS)
@@ -693,17 +539,16 @@ private fun OfflineCameraBarcodeView(
     }
   }
 
-  // Gentle periodic center autofocus to keep 1D barcode lines sharp
   LaunchedEffect(boundCamera) {
     val cam = boundCamera ?: return@LaunchedEffect
     while (true) {
       delay(2500L)
       runCatching {
-        val centerPoint = previewView.meteringPointFactory.createPoint(
+        val point = previewView.meteringPointFactory.createPoint(
           (previewView.width / 2f).coerceAtLeast(1f),
           (previewView.height / 2f).coerceAtLeast(1f),
         )
-        val action = FocusMeteringAction.Builder(centerPoint, FocusMeteringAction.FLAG_AF)
+        val action = FocusMeteringAction.Builder(point, FocusMeteringAction.FLAG_AF)
           .setAutoCancelDuration(2, TimeUnit.SECONDS)
           .build()
         cam.cameraControl.startFocusAndMetering(action)
@@ -711,52 +556,55 @@ private fun OfflineCameraBarcodeView(
     }
   }
 
-  DisposableEffect(lifecycleOwner, continuousMode) {
-    val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
-    var cameraProvider: ProcessCameraProvider? = null
-
-    cameraProviderFuture.addListener(
+  DisposableEffect(lifecycleOwner) {
+    val executor = Executors.newSingleThreadExecutor()
+    val future = ProcessCameraProvider.getInstance(context)
+    var provider: ProcessCameraProvider? = null
+    future.addListener(
       {
         try {
-          val provider = cameraProviderFuture.get()
-          cameraProvider = provider
-
+          val p = future.get()
+          provider = p
           val preview = Preview.Builder().build().also {
             it.surfaceProvider = previewView.surfaceProvider
           }
-
-          val imageAnalysis = ImageAnalysis.Builder()
+          val analysis = ImageAnalysis.Builder()
             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-            .setTargetResolution(Size(1280, 720))
             .build()
-
-          imageAnalysis.setAnalyzer(analyzerExecutor) { imageProxy ->
-            decodeBarcodeProxy(imageProxy, reader) { code ->
-              val now = System.currentTimeMillis()
-              if (continuousMode) {
-                val prevCode = lastCodeRef.get()
-                val elapsed = now - lastCodeTimeRef.get()
-                if (code != prevCode || elapsed >= 1500L) {
-                  lastCodeRef.set(code)
-                  lastCodeTimeRef.set(now)
-                  ContextCompat.getMainExecutor(context).execute {
-                    onScanned(code)
+          analysis.setAnalyzer(executor) { proxy ->
+            val mediaImage = proxy.image
+            if (mediaImage == null) {
+              proxy.close()
+              return@setAnalyzer
+            }
+            val image = InputImage.fromMediaImage(mediaImage, proxy.imageInfo.rotationDegrees)
+            scanner.process(image)
+              .addOnSuccessListener { barcodes ->
+                val value = barcodes.firstNotNullOfOrNull { it.rawValue?.trim()?.takeIf { v -> v.isNotBlank() } }
+                if (!value.isNullOrBlank()) {
+                  val now = System.currentTimeMillis()
+                  if (continuousMode) {
+                    val prev = lastCodeRef.get()
+                    if (value != prev || now - lastCodeTimeRef.get() >= 1500L) {
+                      lastCodeRef.set(value)
+                      lastCodeTimeRef.set(now)
+                      ContextCompat.getMainExecutor(context).execute { onScanned(value) }
+                    }
+                  } else if (deliveredSingle.compareAndSet(false, true)) {
+                    ContextCompat.getMainExecutor(context).execute { onScanned(value) }
                   }
                 }
-              } else if (deliveredSingle.compareAndSet(false, true)) {
-                ContextCompat.getMainExecutor(context).execute {
-                  onScanned(code)
-                }
               }
-            }
+              .addOnFailureListener { /* frames sin código: se ignoran */ }
+              .addOnCompleteListener { proxy.close() }
           }
 
-          provider.unbindAll()
-          val camera = provider.bindToLifecycle(
+          p.unbindAll()
+          val camera = p.bindToLifecycle(
             lifecycleOwner,
             CameraSelector.DEFAULT_BACK_CAMERA,
             preview,
-            imageAnalysis,
+            analysis,
           )
           boundCamera = camera
           if (camera.cameraInfo.hasFlashUnit() && torchEnabled) {
@@ -768,50 +616,18 @@ private fun OfflineCameraBarcodeView(
       },
       ContextCompat.getMainExecutor(context),
     )
-
     onDispose {
       runCatching {
         if (boundCamera?.cameraInfo?.torchState?.value == TorchState.ON) {
           boundCamera?.cameraControl?.enableTorch(false)
         }
-        cameraProvider?.unbindAll()
+        provider?.unbindAll()
+        scanner.close()
       }
       boundCamera = null
-      analyzerExecutor.shutdownNow()
+      executor.shutdownNow()
     }
   }
 
-  AndroidView(
-    factory = { previewView },
-    modifier = Modifier.fillMaxSize(),
-  )
-}
-
-private fun decodeBarcodeProxy(
-  imageProxy: ImageProxy,
-  reader: MultiFormatReader,
-  onDecoded: (String) -> Unit,
-) {
-  try {
-    val plane = imageProxy.planes.firstOrNull() ?: return
-    val buffer = plane.buffer
-    val data = ByteArray(buffer.remaining())
-    buffer.get(data)
-    val decoded = BarcodeDecoder.decodeYuvLuminance(
-      yuvBytes = data,
-      width = imageProxy.width,
-      height = imageProxy.height,
-      rotationDegrees = imageProxy.imageInfo.rotationDegrees,
-      rowStride = plane.rowStride,
-      reader = reader,
-    )
-    if (!decoded.isNullOrBlank()) {
-      onDecoded(decoded)
-    }
-  } catch (_: Exception) {
-    // Ignore non-barcode frames
-  } finally {
-    reader.reset()
-    imageProxy.close()
-  }
+  AndroidView(factory = { previewView }, modifier = Modifier.fillMaxSize())
 }

@@ -1,9 +1,8 @@
 package com.example.ui.screens
 
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -19,6 +18,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.LockClock
 import androidx.compose.material.icons.outlined.Visibility
@@ -44,7 +44,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.core.Formatters
-import com.example.core.ImportSummary
 import com.example.core.LicenseReserveState
 import com.example.core.LicenseStatus
 import com.example.ui.NexoAppState
@@ -58,7 +57,6 @@ fun LicenseGateScreen(
   expiredStatus: LicenseStatus.Expired,
   isBusy: Boolean,
   reserve: LicenseReserveState,
-  onImportLicenseCodes: (Context, Uri, (ImportSummary) -> Unit) -> Unit,
   onRequestLicenseCode: ((Int) -> Unit) -> Unit,
   onActivateLicenseCode: (Int, String, () -> Unit) -> Unit,
   onContinueReadOnly: () -> Unit,
@@ -69,17 +67,7 @@ fun LicenseGateScreen(
 
   var pastedCode by remember { mutableStateOf("") }
   var requestedNumber by remember { mutableIntStateOf(0) }
-  var importFeedback by remember { mutableStateOf<String?>(null) }
-
-  val importLauncher = rememberLauncherForActivityResult(
-    contract = ActivityResultContracts.OpenDocument(),
-  ) { uri ->
-    if (uri != null) {
-      onImportLicenseCodes(context, uri) { summary ->
-        importFeedback = "Reserva importada: ${summary.validCodes} códigos válidos."
-      }
-    }
-  }
+  var whatsappError by remember { mutableStateOf(false) }
 
   LaunchedEffect(reserve.requestedNumber) {
     val number = reserve.requestedNumber
@@ -133,30 +121,15 @@ fun LicenseGateScreen(
           }
 
           Text(
-            text = "Tus datos siguen intactos. Solicita un número de código, copia esa línea de tu archivo privado y pega el código para renovar un mes. También puedes entrar en modo lectura.",
+            text = "Tus datos siguen intactos. Solicita un número de código, contacta al propietario para que te lo proporcione y pégalo para renovar un mes. También puedes entrar en modo lectura.",
             style = MaterialTheme.typography.bodySmall,
           )
 
           Text(
-            text = if (reserve.imported) {
-              "Códigos disponibles: ${reserve.availableCount} de ${reserve.totalCodes}"
-            } else {
-              "Importa primero el archivo privado de códigos."
-            },
+            text = "Códigos disponibles: ${reserve.availableCount} de ${reserve.totalCodes}",
             style = MaterialTheme.typography.bodyMedium,
             fontWeight = FontWeight.SemiBold,
           )
-
-          OutlinedButton(
-            onClick = { importLauncher.launch(arrayOf("*/*")) },
-            enabled = !isBusy,
-            modifier = Modifier.fillMaxWidth().height(46.dp).testTag("license_gate_import_button"),
-          ) {
-            Text("Importar archivo de códigos")
-          }
-          if (importFeedback != null) {
-            Text(importFeedback!!, style = MaterialTheme.typography.labelSmall, color = nexo.profit)
-          }
 
           if (requestedNumber > 0) {
             Text("Número de código solicitado", style = MaterialTheme.typography.labelMedium)
@@ -165,6 +138,28 @@ fun LicenseGateScreen(
               style = MaterialTheme.typography.displaySmall.copy(fontFamily = JetBrainsMonoFamily),
               color = nexo.mediumBlue,
             )
+            Text(
+              text = "Contacta al propietario para que te envíe el código de esta línea: +53 54344906",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            OutlinedButton(
+              onClick = {
+                whatsappError = !openWhatsAppWithCode(context, requestedNumber)
+              },
+              modifier = Modifier.fillMaxWidth().height(46.dp).testTag("license_gate_whatsapp_button"),
+            ) {
+              Icon(Icons.AutoMirrored.Outlined.Send, contentDescription = null, modifier = Modifier.size(18.dp))
+              Spacer(Modifier.width(8.dp))
+              Text("Contactar por WhatsApp")
+            }
+            if (whatsappError) {
+              Text(
+                text = "No se pudo abrir WhatsApp. Número: +53 54344906",
+                style = MaterialTheme.typography.labelSmall,
+                color = nexo.loss,
+              )
+            }
             OutlinedTextField(
               value = pastedCode,
               onValueChange = { pastedCode = it.uppercase().take(16) },
@@ -216,4 +211,32 @@ fun LicenseGateScreen(
       }
     }
   }
+}
+
+/** Abre WhatsApp con un mensaje listo que incluye el número de código solicitado. */
+internal fun openWhatsAppWithCode(context: Context, number: Int): Boolean {
+  val message = "Hola, necesito el código N.º $number para renovar mi licencia de Nexo Contable."
+  val url = "https://wa.me/5354344906?text=" + Uri.encode(message)
+  val direct = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+  }
+  val openedDirect = runCatching {
+    context.startActivity(direct)
+    true
+  }.getOrDefault(false)
+  if (openedDirect) return true
+
+  val fallback = Intent(Intent.ACTION_SEND).apply {
+    type = "text/plain"
+    putExtra(Intent.EXTRA_TEXT, "$message\nWhatsApp: +53 54344906")
+    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+  }
+  return runCatching {
+    context.startActivity(
+      Intent.createChooser(fallback, "Contactar por WhatsApp").apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      },
+    )
+    true
+  }.getOrDefault(false)
 }

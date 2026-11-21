@@ -17,11 +17,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Logout
+import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.Assessment
 import androidx.compose.material.icons.outlined.Backup
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Restore
@@ -63,7 +67,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.core.Formatters
-import com.example.core.ImportSummary
+import com.example.core.LegalContent
 import com.example.core.LicenseReserveState
 import com.example.core.LicenseStatus
 import com.example.core.SUPPORTED_CURRENCIES
@@ -89,7 +93,6 @@ fun ManagementScreen(
   onCancelBackupRestore: () -> Unit,
   onConfirmBackupRestore: () -> Unit,
   reserve: LicenseReserveState,
-  onImportLicenseCodes: (Context, Uri, (ImportSummary) -> Unit) -> Unit,
   onRequestLicenseCode: ((Int) -> Unit) -> Unit,
   onActivateLicenseCode: (Int, String, () -> Unit) -> Unit,
   onSaveSettings: (
@@ -145,7 +148,6 @@ fun ManagementScreen(
         state = state,
         isBusy = isBusy,
         reserve = reserve,
-        onImportLicenseCodes = onImportLicenseCodes,
         onRequestLicenseCode = onRequestLicenseCode,
         onActivateLicenseCode = onActivateLicenseCode,
       )
@@ -339,7 +341,6 @@ private fun LicenseTab(
   state: NexoAppState,
   isBusy: Boolean,
   reserve: LicenseReserveState,
-  onImportLicenseCodes: (Context, Uri, (ImportSummary) -> Unit) -> Unit,
   onRequestLicenseCode: ((Int) -> Unit) -> Unit,
   onActivateLicenseCode: (Int, String, () -> Unit) -> Unit,
 ) {
@@ -350,17 +351,7 @@ private fun LicenseTab(
 
   var pastedCode by remember { mutableStateOf("") }
   var requestedNumber by remember { mutableIntStateOf(0) }
-  var importFeedback by remember { mutableStateOf<String?>(null) }
-
-  val importLauncher = rememberLauncherForActivityResult(
-    contract = ActivityResultContracts.OpenDocument(),
-  ) { uri ->
-    if (uri != null) {
-      onImportLicenseCodes(context, uri) { summary ->
-        importFeedback = "Reserva importada: ${summary.validCodes} códigos válidos."
-      }
-    }
-  }
+  var whatsappError by remember { mutableStateOf(false) }
 
   LaunchedEffect(reserve.requestedNumber) {
     reserve.requestedNumber?.let { number ->
@@ -449,28 +440,12 @@ private fun LicenseTab(
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
           Text("Reserva de Códigos", style = MaterialTheme.typography.titleSmall)
           Text(
-            text = if (reserve.imported) {
-              "Disponibles: ${reserve.availableCount} de ${reserve.totalCodes} • Usados: ${reserve.usedCount}"
-            } else {
-              "Aún no se importó el archivo privado de códigos."
-            },
+            text = "Disponibles: ${reserve.availableCount} de ${reserve.totalCodes} • Usados: ${reserve.usedCount}",
             style = MaterialTheme.typography.bodyMedium,
             fontWeight = FontWeight.SemiBold,
           )
-          OutlinedButton(
-            onClick = { importLauncher.launch(arrayOf("*/*")) },
-            enabled = !isBusy,
-            modifier = Modifier.fillMaxWidth().height(44.dp).testTag("license_import_button"),
-          ) {
-            Icon(Icons.Outlined.Backup, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(8.dp))
-            Text("Importar archivo de códigos")
-          }
-          if (importFeedback != null) {
-            Text(importFeedback!!, style = MaterialTheme.typography.bodySmall, color = nexo.profit)
-          }
           Text(
-            text = "Los códigos se guardan cifrados en este dispositivo. Nunca se muestran completos y no se incluyen en las copias de seguridad.",
+            text = "La reserva viene incluida en la aplicación. Nunca se muestran códigos completos y no se incluyen en copias de seguridad.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
@@ -499,9 +474,24 @@ private fun LicenseTab(
               color = nexo.mediumBlue,
             )
             Text(
-              text = "Copia el código de esa línea de tu archivo privado y pégalo aquí.",
+              text = "Contacta al propietario para que te envíe el código de esta línea: +53 54344906",
               style = MaterialTheme.typography.bodySmall,
             )
+            OutlinedButton(
+              onClick = { whatsappError = !openWhatsAppWithCode(context, requestedNumber) },
+              modifier = Modifier.fillMaxWidth().height(46.dp).testTag("license_whatsapp_button"),
+            ) {
+              Icon(Icons.AutoMirrored.Outlined.Send, contentDescription = null, modifier = Modifier.size(18.dp))
+              Spacer(Modifier.width(8.dp))
+              Text("Contactar por WhatsApp")
+            }
+            if (whatsappError) {
+              Text(
+                text = "No se pudo abrir WhatsApp. Número: +53 54344906",
+                style = MaterialTheme.typography.labelSmall,
+                color = nexo.loss,
+              )
+            }
             OutlinedTextField(
               value = pastedCode,
               onValueChange = { pastedCode = it.uppercase().take(16) },
@@ -547,7 +537,7 @@ private fun LicenseTab(
             Icon(Icons.Outlined.Shield, contentDescription = null, tint = nexo.profit, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(6.dp))
             Text(
-              text = "Cada código solo puede usarse una vez en este dispositivo. La licencia es mensual y requiere el archivo privado del propietario.",
+              text = "Cada código solo puede usarse una vez en este dispositivo. La licencia es mensual: contacta al propietario para obtener el código de la línea solicitada.",
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -587,6 +577,8 @@ private fun SettingsTab(
 
   var showPasswordDialog by remember { mutableStateOf(false) }
   var showCurrencyWarningDialog by remember { mutableStateOf(false) }
+  var showLegalDialog by remember { mutableStateOf(false) }
+  var legalTab by remember { mutableIntStateOf(0) }
 
   LazyColumn(
     modifier = Modifier.fillMaxSize(),
@@ -766,6 +758,44 @@ private fun SettingsTab(
         }
       }
     }
+
+    item {
+      Card(
+        shape = MaterialTheme.shapes.medium,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, nexo.cardBorder),
+      ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+          Text("Información legal", style = MaterialTheme.typography.titleMedium)
+          Text(
+            text = "Nexo Contable — Software de gestión para pequeños negocios.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          OutlinedButton(
+            onClick = { legalTab = 0; showLegalDialog = true },
+            modifier = Modifier.fillMaxWidth().height(46.dp).testTag("settings_about_button"),
+          ) {
+            Icon(Icons.Outlined.Info, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("Sobre nosotros")
+          }
+          OutlinedButton(
+            onClick = { legalTab = 1; showLegalDialog = true },
+            modifier = Modifier.fillMaxWidth().height(46.dp).testTag("settings_privacy_button"),
+          ) {
+            Icon(Icons.Outlined.Shield, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("Política de privacidad")
+          }
+          Text(
+            text = "Contacto y soporte: +53 54344906",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+      }
+    }
   }
 
   if (showPasswordDialog) {
@@ -854,6 +884,41 @@ private fun SettingsTab(
       dismissButton = {
         TextButton(onClick = { showCurrencyWarningDialog = false }) { Text("Cancelar") }
       },
+    )
+  }
+
+  if (showLegalDialog) {
+    val legalTabs = listOf("Sobre nosotros", "Privacidad", "Derechos", "Uso", "Contacto")
+    val legalText = when (legalTab) {
+      0 -> LegalContent.ABOUT
+      1 -> LegalContent.PRIVACY
+      2 -> LegalContent.COPYRIGHT
+      3 -> LegalContent.TERMS
+      else -> LegalContent.CONTACT
+    }
+    AlertDialog(
+      onDismissRequest = { showLegalDialog = false },
+      icon = { Icon(Icons.Outlined.Info, contentDescription = null, tint = nexo.mediumBlue) },
+      title = { Text("Nexo Contable — Información legal") },
+      text = {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          TabRow(selectedTabIndex = legalTab) {
+            legalTabs.forEachIndexed { index, label ->
+              Tab(
+                selected = legalTab == index,
+                onClick = { legalTab = index },
+                text = { Text(label, maxLines = 1) },
+              )
+            }
+          }
+          Text(
+            text = legalText,
+            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.verticalScroll(rememberScrollState()),
+          )
+        }
+      },
+      confirmButton = { TextButton(onClick = { showLegalDialog = false }) { Text("Cerrar") } },
     )
   }
 }

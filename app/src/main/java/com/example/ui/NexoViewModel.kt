@@ -8,7 +8,6 @@ import androidx.lifecycle.viewModelScope
 import com.example.AppContainer
 import com.example.core.DashboardPeriod
 import com.example.core.Formatters
-import com.example.core.ImportSummary
 import com.example.core.LicenseCodeVault
 import com.example.core.LicenseReserveState
 import com.example.core.LicenseStatus
@@ -679,26 +678,6 @@ class NexoViewModel(
             onDone()
           }
           .onFailure { notify(it.message ?: "No se pudo cambiar la contraseña") }
-      } finally {
-        _isBusy.value = false
-      }
-    }
-  }
-
-  fun importLicenseCodes(context: Context, uri: Uri, onDone: (ImportSummary) -> Unit) {
-    if (_isBusy.value) return
-    viewModelScope.launch {
-      _isBusy.value = true
-      try {
-        val raw = withContext(Dispatchers.IO) {
-          context.contentResolver.openInputStream(uri)
-            ?.bufferedReader(StandardCharsets.UTF_8)
-            ?.use { it.readText() }
-            ?: error("No se pudo leer el archivo seleccionado.")
-        }
-        repository.importLicenseCodes(raw)
-          .onSuccess { onDone(it) }
-          .onFailure { notify(it.message ?: "No se pudo importar el archivo de códigos") }
       } finally {
         _isBusy.value = false
       }
