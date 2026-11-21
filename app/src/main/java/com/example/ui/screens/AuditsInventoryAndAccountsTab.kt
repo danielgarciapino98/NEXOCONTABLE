@@ -136,7 +136,7 @@ fun InventoryAuditTab(
         )
       }
     } else {
-      items(resolvedLines, key = { it.productId }) { line ->
+      items(resolvedLines, key = { "inv_line_${it.productId}" }) { line ->
         val diff = line.difference
         Card(
           shape = MaterialTheme.shapes.small,
@@ -244,7 +244,7 @@ fun InventoryAuditTab(
       }
     } else {
       val uniqueInvAudits = state.inventoryAudits.distinctBy { it.audit.id }
-      items(uniqueInvAudits, key = { it.audit.id }) { item ->
+      items(uniqueInvAudits, key = { "inv_audit_${it.audit.id}" }) { item ->
         Card(
           shape = MaterialTheme.shapes.small,
           colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -327,7 +327,7 @@ fun PaymentAccountsTab(
       }
     } else {
       val uniqueAccounts = state.paymentAccounts.distinctBy { it.id }
-      items(uniqueAccounts, key = { it.id }) { acc ->
+      items(uniqueAccounts, key = { "payment_account_${it.id}" }) { acc ->
         val qrFile = remember(acc.qrImagePath) {
           acc.qrImagePath?.let { File(it) }?.takeIf { it.exists() && it.isFile }
         }

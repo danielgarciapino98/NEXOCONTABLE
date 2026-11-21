@@ -287,7 +287,7 @@ private fun CashAuditTab(
         )
       }
     } else {
-      items(activeDenoms, key = { it.id }) { denom ->
+      items(activeDenoms, key = { "denom_${it.id}" }) { denom ->
         val qty = counts[denom.id] ?: 0
         val lineTotal = denom.valueCents * qty.toLong()
         Card(
@@ -426,7 +426,7 @@ private fun CashAuditTab(
       }
     } else {
       val uniqueCashAudits = state.cashAudits.distinctBy { it.id }
-      items(uniqueCashAudits, key = { it.id }) { audit ->
+      items(uniqueCashAudits, key = { "cash_audit_${it.id}" }) { audit ->
         Card(
           shape = MaterialTheme.shapes.small,
           colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
