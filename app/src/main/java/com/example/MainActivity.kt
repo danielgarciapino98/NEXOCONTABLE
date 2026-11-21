@@ -340,6 +340,7 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
                     onRemoveFromPurchaseCart = viewModel::removeFromPurchaseCart,
                     onConfirmPurchase = viewModel::confirmPurchase,
                     onMarkPurchasePaid = viewModel::markPurchaseAsPaid,
+                    onCreateProduct = viewModel::createProductForPurchase,
                     onRecordExpense = viewModel::recordExpense,
                     onRecordManualCash = viewModel::recordManualCashMovement,
                     onUpdateOpeningCash = viewModel::updateOpeningCashBalance,

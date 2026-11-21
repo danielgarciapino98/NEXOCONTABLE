@@ -358,6 +358,46 @@ class NexoViewModel(
     }
   }
 
+  /** Crea un producto desde una entrada de inventario y lo devuelve para agregarlo a la línea. */
+  fun createProductForPurchase(
+    code: String,
+    name: String,
+    description: String,
+    category: String,
+    costPriceCents: Long,
+    salePriceCents: Long,
+    initialStock: Double,
+    minStock: Double,
+    onCreated: (ProductEntity) -> Unit,
+  ) {
+    if (_isBusy.value) return
+    val user = (appState.value.authState as? AuthGateState.Authenticated)?.username ?: "admin"
+    viewModelScope.launch {
+      _isBusy.value = true
+      try {
+        repository.saveProduct(
+          existingId = null,
+          code = code,
+          name = name,
+          description = description,
+          category = category,
+          costPriceCents = costPriceCents,
+          salePriceCents = salePriceCents,
+          initialStock = initialStock,
+          minStock = minStock,
+          performedBy = user,
+        ).onSuccess { product ->
+          notify("Producto ${product.code} creado")
+          onCreated(product)
+        }.onFailure {
+          notify(it.message ?: "No se pudo crear el producto")
+        }
+      } finally {
+        _isBusy.value = false
+      }
+    }
+  }
+
   fun recordInventoryMovement(
     productId: Long,
     type: MovementType,

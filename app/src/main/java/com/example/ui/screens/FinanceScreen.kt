@@ -89,6 +89,17 @@ fun FinanceScreen(
   onRemoveFromPurchaseCart: (Long) -> Unit,
   onConfirmPurchase: (supplier: String, dateMs: Long, method: PaymentMethod, notes: String, onDone: () -> Unit) -> Unit,
   onMarkPurchasePaid: (purchaseId: Long, method: PaymentMethod) -> Unit,
+  onCreateProduct: (
+    code: String,
+    name: String,
+    description: String,
+    category: String,
+    costPriceCents: Long,
+    salePriceCents: Long,
+    initialStock: Double,
+    minStock: Double,
+    onCreated: (ProductEntity) -> Unit,
+  ) -> Unit,
   onRecordExpense: (
     category: ExpenseCategory,
     concept: String,
@@ -109,7 +120,7 @@ fun FinanceScreen(
       Tab(
         selected = selectedTab == 0,
         onClick = { selectedTab = 0 },
-        text = { Text("Compras") },
+        text = { Text("Entrada de inventario") },
         modifier = Modifier.testTag("finance_tab_purchases"),
       )
       Tab(
@@ -135,6 +146,7 @@ fun FinanceScreen(
         onRemoveFromPurchaseCart = onRemoveFromPurchaseCart,
         onConfirmPurchase = onConfirmPurchase,
         onMarkPurchasePaid = onMarkPurchasePaid,
+        onCreateProduct = onCreateProduct,
       )
       1 -> ExpensesTab(
         state = state,
@@ -163,6 +175,17 @@ private fun PurchasesTab(
   onRemoveFromPurchaseCart: (Long) -> Unit,
   onConfirmPurchase: (String, Long, PaymentMethod, String, () -> Unit) -> Unit,
   onMarkPurchasePaid: (Long, PaymentMethod) -> Unit,
+  onCreateProduct: (
+    code: String,
+    name: String,
+    description: String,
+    category: String,
+    costPriceCents: Long,
+    salePriceCents: Long,
+    initialStock: Double,
+    minStock: Double,
+    onCreated: (ProductEntity) -> Unit,
+  ) -> Unit,
 ) {
   val nexo = LocalNexoColors.current
   val sym = state.config?.currencySymbol ?: "$"
@@ -185,7 +208,7 @@ private fun PurchasesTab(
         ) {
           Icon(Icons.Outlined.Add, contentDescription = null)
           Spacer(Modifier.width(6.dp))
-          Text("Registrar Compra a Proveedor")
+          Text("Registrar entrada de mercancía")
         }
       }
     }
@@ -194,8 +217,8 @@ private fun PurchasesTab(
       item {
         EmptyStateCard(
           icon = Icons.Outlined.ShoppingBag,
-          title = "Sin compras registradas",
-          description = "Al registrar compras, el inventario aumenta automáticamente y el costo se recalcula con promedio ponderado.",
+          title = "Sin entradas registradas",
+          description = "Registra entradas de mercancía: el inventario aumenta automáticamente y el costo se recalcula con promedio ponderado.",
         )
       }
     } else {
@@ -262,15 +285,10 @@ private fun PurchasesTab(
 
   pendingPayPurchase?.let { target ->
     var selectedPayMethod by remember(target.id) { mutableStateOf(PaymentMethod.CASH) }
-    val payOptions = listOf(
-      PaymentMethod.CASH,
-      PaymentMethod.TRANSFERMOVIL,
-      PaymentMethod.TRANSFER,
-      PaymentMethod.CARD,
-    )
+    val payOptions = listOf(PaymentMethod.CASH, PaymentMethod.TRANSFER)
     AlertDialog(
       onDismissRequest = { pendingPayPurchase = null },
-      title = { Text("Liquidar Compra ${target.invoiceNumber}") },
+      title = { Text("Liquidar Entrada ${target.invoiceNumber}") },
       text = {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
           Text(
@@ -318,6 +336,7 @@ private fun PurchasesTab(
       onAddLine = onAddToPurchaseCart,
       onRemoveLine = onRemoveFromPurchaseCart,
       onDismiss = { showNewPurchaseDialog = false },
+      onCreateProduct = onCreateProduct,
       onConfirm = { supplier, dateMs, method, notes ->
         onConfirmPurchase(supplier, dateMs, method, notes) {
           showNewPurchaseDialog = false
@@ -338,6 +357,17 @@ private fun NewPurchaseDialog(
   onAddLine: (ProductEntity, Double, Long) -> Unit,
   onRemoveLine: (Long) -> Unit,
   onDismiss: () -> Unit,
+  onCreateProduct: (
+    code: String,
+    name: String,
+    description: String,
+    category: String,
+    costPriceCents: Long,
+    salePriceCents: Long,
+    initialStock: Double,
+    minStock: Double,
+    onCreated: (ProductEntity) -> Unit,
+  ) -> Unit,
   onConfirm: (supplier: String, dateMs: Long, method: PaymentMethod, notes: String) -> Unit,
 ) {
   var supplier by remember { mutableStateOf("") }
@@ -358,12 +388,13 @@ private fun NewPurchaseDialog(
     mutableStateOf(selectedProduct?.let { Formatters.centsToInputString(it.costPriceCents) } ?: "")
   }
   var errorText by remember { mutableStateOf<String?>(null) }
+  var showCreateProduct by remember { mutableStateOf(false) }
 
   val totalCents = cart.sumOf { (it.unitCostCents.toDouble() * it.quantity).roundToLong() }
 
   AlertDialog(
     onDismissRequest = onDismiss,
-    title = { Text("Nueva Compra") },
+    title = { Text("Nueva Entrada de Inventario") },
     text = {
       Column(
         modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -458,6 +489,15 @@ private fun NewPurchaseDialog(
           }
         }
 
+        OutlinedButton(
+          onClick = { showCreateProduct = true },
+          modifier = Modifier.fillMaxWidth().testTag("purchase_create_product_button"),
+        ) {
+          Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+          Spacer(Modifier.width(6.dp))
+          Text("Crear producto nuevo sin salir")
+        }
+
         if (cart.isNotEmpty()) {
           HorizontalDivider()
           cart.forEach { line ->
@@ -491,23 +531,16 @@ private fun NewPurchaseDialog(
             }
           }
           Text(
-            text = "Total compra: ${Formatters.formatMoney(totalCents, currencySymbol)}",
+            text = "Total entrada: ${Formatters.formatMoney(totalCents, currencySymbol)}",
             style = MaterialTheme.typography.titleSmall,
             fontWeight = FontWeight.Bold,
           )
         }
 
         Text("Forma de pago:", style = MaterialTheme.typography.labelMedium)
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-          Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf(PaymentMethod.CASH, PaymentMethod.TRANSFERMOVIL, PaymentMethod.TRANSFER).forEach { m ->
-              FilterChip(selected = selectedMethod == m, onClick = { selectedMethod = m }, label = { Text(m.label) })
-            }
-          }
-          Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf(PaymentMethod.CARD, PaymentMethod.CREDIT).forEach { m ->
-              FilterChip(selected = selectedMethod == m, onClick = { selectedMethod = m }, label = { Text(m.label) })
-            }
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+          listOf(PaymentMethod.CASH, PaymentMethod.TRANSFER).forEach { m ->
+            FilterChip(selected = selectedMethod == m, onClick = { selectedMethod = m }, label = { Text(m.label) })
           }
         }
 
@@ -536,7 +569,7 @@ private fun NewPurchaseDialog(
         enabled = !isBusy,
         modifier = Modifier.testTag("purchase_confirm_button"),
       ) {
-        Text("Confirmar compra")
+        Text("Confirmar entrada")
       }
     },
     dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } },
@@ -557,6 +590,90 @@ private fun NewPurchaseDialog(
       DatePicker(state = datePickerState)
     }
   }
+
+  if (showCreateProduct) {
+    CreateProductForEntryDialog(
+      currencySymbol = currencySymbol,
+      isBusy = isBusy,
+      onDismiss = { showCreateProduct = false },
+      onCreate = { code, name, unit, cost, price, stock, minStock ->
+        onCreateProduct(code, name, "Unidad: $unit", "General", cost, price, stock, minStock) { product ->
+          selectedProduct = product
+          unitCostInput = Formatters.centsToInputString(product.costPriceCents)
+          if (qtyInput.replace(",", ".").toDoubleOrNull()?.let { it > 0.0 } == true) {
+            onAddLine(product, qtyInput.replace(",", ".").toDouble(), product.costPriceCents)
+          }
+          showCreateProduct = false
+        }
+      },
+    )
+  }
+}
+
+@Composable
+private fun CreateProductForEntryDialog(
+  currencySymbol: String,
+  isBusy: Boolean,
+  onDismiss: () -> Unit,
+  onCreate: (
+    code: String,
+    name: String,
+    unit: String,
+    costPriceCents: Long,
+    salePriceCents: Long,
+    initialStock: Double,
+    minStock: Double,
+  ) -> Unit,
+) {
+  var code by remember { mutableStateOf("") }
+  var name by remember { mutableStateOf("") }
+  var unit by remember { mutableStateOf("Unidad") }
+  var costInput by remember { mutableStateOf("0") }
+  var priceInput by remember { mutableStateOf("0") }
+  var stockInput by remember { mutableStateOf("0") }
+  var minInput by remember { mutableStateOf("0") }
+  var error by remember { mutableStateOf<String?>(null) }
+
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    title = { Text("Crear producto para esta entrada") },
+    text = {
+      Column(
+        modifier = Modifier.verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        OutlinedTextField(value = name, onValueChange = { name = it; error = null }, label = { Text("Nombre") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(value = code, onValueChange = { code = it; error = null }, label = { Text("Código de barras o manual") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(value = unit, onValueChange = { unit = it }, label = { Text("Unidad de medida") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(value = costInput, onValueChange = { costInput = it; error = null }, label = { Text("Costo de compra") }, prefix = { Text(currencySymbol) }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(value = priceInput, onValueChange = { priceInput = it; error = null }, label = { Text("Precio de venta") }, prefix = { Text(currencySymbol) }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.fillMaxWidth())
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          OutlinedTextField(value = stockInput, onValueChange = { stockInput = it; error = null }, label = { Text("Existencia inicial") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.weight(1f))
+          OutlinedTextField(value = minInput, onValueChange = { minInput = it; error = null }, label = { Text("Stock mínimo") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.weight(1f))
+        }
+        if (error != null) Text(error!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+      }
+    },
+    confirmButton = {
+      Button(
+        onClick = {
+          val cost = Formatters.parseMoneyToCents(costInput)
+          val price = Formatters.parseMoneyToCents(priceInput)
+          val stock = Formatters.parseQuantity(stockInput)
+          val min = Formatters.parseQuantity(minInput)
+          when {
+            name.isBlank() || code.isBlank() -> error = "Ingresa nombre y código."
+            cost == null || cost < 0L || price == null || price < 0L -> error = "Precios inválidos."
+            stock == null || stock < 0.0 || min == null || min < 0.0 -> error = "Cantidades inválidas."
+            else -> onCreate(code.trim().uppercase(), name.trim(), unit.trim(), cost, price, stock, min)
+          }
+        },
+        enabled = !isBusy,
+        modifier = Modifier.testTag("create_product_for_entry_button"),
+      ) { Text("Crear y agregar") }
+    },
+    dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } },
+  )
 }
 
 @Composable

@@ -284,16 +284,16 @@ class NexoBusinessLogicTest {
       performedBy = "admin",
     ).getOrThrow()
 
-    // Credit purchase (Accounts Payable): must NOT deduct cash yet
+    // Entrada por transferencia: se paga al contado y no reduce el efectivo fisico
     val creditPurchaseId = repository.confirmPurchase(
       supplierName = "Proveedor CrÃ©dito",
       purchaseDate = now,
       lines = listOf(PurchaseCartLine(product.id, 5.0, 1_500L)),
-      paymentMethod = PaymentMethod.CREDIT,
-      notes = "A 30 dÃ­as",
+      paymentMethod = PaymentMethod.TRANSFER,
+      notes = "Transferencia bancaria",
       performedBy = "admin",
     ).getOrThrow()
-    assertFalse(db.purchaseDao().getById(creditPurchaseId)!!.isPaid)
+    assertTrue(db.purchaseDao().getById(creditPurchaseId)!!.isPaid)
 
     val afterPurchases = db.productDao().getById(product.id)!!
     assertEquals(25.0, afterPurchases.stock, 0.001)
@@ -353,10 +353,9 @@ class NexoBusinessLogicTest {
       performedBy = "admin",
     ).getOrThrow()
 
-    // Cash balance: $1000 opening - $200 cash purchase + $625 sale - $15 expense = $1,410.00 (141,000 cents)
-    // Credit purchase of $75 is NOT paid yet so must not double-count or reduce cash!
+    // Cash balance: $1000 opening - $200 cash purchase + $625 sale - $15 expense - $75 transfer entry = $1,335.00 (133,500 cents)
     val cashSummary = repository.computeCashSummary(repository.cashMovementsFlow.first())
-    assertEquals(141_000L, cashSummary.availableBalanceCents)
+    assertEquals(133_500L, cashSummary.availableBalanceCents)
 
     val config = repository.getBusinessConfig()!!
     val profitReport = pdfGenerator.buildReportPayload(

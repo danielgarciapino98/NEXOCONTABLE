@@ -740,6 +740,9 @@ class NexoRepository(
     clientOperationId: String = UUID.randomUUID().toString(),
   ): Result<Long> = runCatching {
     ensureWriteLicenseAllowed()
+    if (paymentMethod != PaymentMethod.CASH && paymentMethod != PaymentMethod.TRANSFER) {
+      throw BusinessRuleException("Las entradas de inventario solo permiten Efectivo o Transferencia.")
+    }
     val cleanSupplier = supplierName.trim()
     if (cleanSupplier.isEmpty()) throw BusinessRuleException("Ingresa el nombre del proveedor.")
     if (lines.isEmpty()) throw BusinessRuleException("Agrega al menos un producto a la compra.")
@@ -856,8 +859,8 @@ class NexoRepository(
 
   suspend fun markPurchaseAsPaid(purchaseId: Long, paymentMethod: PaymentMethod, performedBy: String): Result<Unit> = runCatching {
     ensureWriteLicenseAllowed()
-    if (paymentMethod == PaymentMethod.CREDIT) {
-      throw BusinessRuleException("Selecciona un método de pago efectivo (Efectivo, Transfermóvil, Transferencia o Tarjeta).")
+    if (paymentMethod != PaymentMethod.CASH && paymentMethod != PaymentMethod.TRANSFER) {
+      throw BusinessRuleException("Las entradas solo permiten Efectivo o Transferencia.")
     }
     val now = System.currentTimeMillis()
     db.withTransaction {
