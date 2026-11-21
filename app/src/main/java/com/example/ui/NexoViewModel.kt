@@ -387,7 +387,8 @@ class NexoViewModel(
           minStock = minStock,
           performedBy = user,
         ).onSuccess { product ->
-          notify("Producto ${product.code} creado")
+          addToPurchaseCart(product, 1.0, product.costPriceCents)
+          notify("Producto ${product.code} creado y agregado a la entrada")
           onCreated(product)
         }.onFailure {
           notify(it.message ?: "No se pudo crear el producto")

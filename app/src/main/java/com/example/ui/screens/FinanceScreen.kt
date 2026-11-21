@@ -600,9 +600,6 @@ private fun NewPurchaseDialog(
         onCreateProduct(code, name, "Unidad: $unit", "General", cost, price, stock, minStock) { product ->
           selectedProduct = product
           unitCostInput = Formatters.centsToInputString(product.costPriceCents)
-          if (qtyInput.replace(",", ".").toDoubleOrNull()?.let { it > 0.0 } == true) {
-            onAddLine(product, qtyInput.replace(",", ".").toDouble(), product.costPriceCents)
-          }
           showCreateProduct = false
         }
       },
