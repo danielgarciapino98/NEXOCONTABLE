@@ -791,7 +791,7 @@ private fun NewExpenseDialog(
           modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
           horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-          listOf(PaymentMethod.CASH, PaymentMethod.TRANSFERMOVIL, PaymentMethod.TRANSFER, PaymentMethod.CARD).forEach { m ->
+          listOf(PaymentMethod.CASH, PaymentMethod.TRANSFER).forEach { m ->
             FilterChip(selected = selectedMethod == m, onClick = { selectedMethod = m }, label = { Text(m.label) })
           }
         }
@@ -1156,7 +1156,12 @@ private fun ManualCashDialog(
           modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
           horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-          listOf(PaymentMethod.CASH, PaymentMethod.TRANSFERMOVIL, PaymentMethod.TRANSFER, PaymentMethod.CARD).forEach { m ->
+          val allowedChannels = if (isIncome) {
+            listOf(PaymentMethod.CASH, PaymentMethod.TRANSFERMOVIL, PaymentMethod.TRANSFER)
+          } else {
+            listOf(PaymentMethod.CASH, PaymentMethod.TRANSFERMOVIL, PaymentMethod.TRANSFER, PaymentMethod.CARD)
+          }
+          allowedChannels.forEach { m ->
             FilterChip(
               selected = selectedChannel == m,
               onClick = { selectedChannel = m },

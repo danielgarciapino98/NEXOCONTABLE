@@ -893,6 +893,9 @@ class NexoRepository(
     clientOperationId: String = UUID.randomUUID().toString(),
   ): Result<Long> = runCatching {
     ensureWriteLicenseAllowed()
+    if (paymentMethod != PaymentMethod.CASH && paymentMethod != PaymentMethod.TRANSFER) {
+      throw BusinessRuleException("Los gastos solo pueden pagarse en efectivo o transferencia.")
+    }
     val cleanConcept = concept.trim()
     if (cleanConcept.isEmpty()) throw BusinessRuleException("Ingresa el concepto del gasto.")
     if (amountCents <= 0L) throw BusinessRuleException("El importe del gasto debe ser mayor a cero.")
@@ -943,6 +946,9 @@ class NexoRepository(
     ensureWriteLicenseAllowed()
     if (paymentMethod == PaymentMethod.CREDIT) {
       throw BusinessRuleException("Selecciona Efectivo, Transfermóvil, Transferencia o Tarjeta.")
+    }
+    if (isIncome && paymentMethod == PaymentMethod.CARD) {
+      throw BusinessRuleException("Las entradas de dinero solo permiten Efectivo, Transfermóvil o Transferencia.")
     }
     if (amountCents <= 0L) throw BusinessRuleException("El monto debe ser mayor a cero.")
     val cleanDesc = description.trim()
