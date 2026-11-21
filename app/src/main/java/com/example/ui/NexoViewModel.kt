@@ -404,6 +404,8 @@ class NexoViewModel(
     quantity: Double,
     reason: String,
     allowNegativeAuthorized: Boolean,
+    unitCostCents: Long? = null,
+    timestamp: Long? = null,
     onDone: () -> Unit,
   ) {
     if (_isBusy.value) return
@@ -418,6 +420,8 @@ class NexoViewModel(
           reason = reason,
           performedBy = user,
           allowNegativeAuthorized = allowNegativeAuthorized,
+          unitCostCents = unitCostCents,
+          timestamp = timestamp,
         ).onSuccess {
           notify("Movimiento de inventario registrado")
           onDone()
@@ -686,6 +690,7 @@ class NexoViewModel(
     dateFormatPattern: String,
     reportHeaderInfo: String,
     reportFooterNote: String,
+    inventoryValuationMethod: String,
   ) {
     if (_isBusy.value) return
     viewModelScope.launch {
@@ -699,6 +704,7 @@ class NexoViewModel(
           dateFormatPattern = dateFormatPattern,
           reportHeaderInfo = reportHeaderInfo,
           reportFooterNote = reportFooterNote,
+          inventoryValuationMethod = inventoryValuationMethod,
         ).onSuccess { notify("Configuración guardada") }
           .onFailure { notify(it.message ?: "Error al guardar configuración") }
       } finally {

@@ -308,6 +308,7 @@ class NexoRepository(
     dateFormatPattern: String,
     reportHeaderInfo: String,
     reportFooterNote: String,
+    inventoryValuationMethod: String,
   ): Result<Unit> = runCatching {
     val cleanBiz = businessName.trim()
     val cleanOwner = ownerName.trim()
@@ -324,6 +325,7 @@ class NexoRepository(
           dateFormatPattern = dateFormatPattern,
           reportHeaderInfo = reportHeaderInfo.trim(),
           reportFooterNote = reportFooterNote.trim(),
+          inventoryValuationMethod = if (inventoryValuationMethod == "COST_PRICE") "COST_PRICE" else "SALE_PRICE",
           updatedAt = System.currentTimeMillis(),
         )
       )
@@ -537,6 +539,8 @@ class NexoRepository(
     reason: String,
     performedBy: String,
     allowNegativeAuthorized: Boolean = false,
+    unitCostCents: Long? = null,
+    timestamp: Long? = null,
   ): Result<Unit> = runCatching {
     ensureWriteLicenseAllowed()
     if (quantity <= 0.0 && type != MovementType.ADJUSTMENT) {
@@ -556,11 +560,23 @@ class NexoRepository(
       MovementType.ADJUSTMENT -> quantity
     }
 
-    val now = System.currentTimeMillis()
+    val now = timestamp ?: System.currentTimeMillis()
     db.withTransaction {
       val product = productDao.getById(productId)
         ?: throw BusinessRuleException("Producto no encontrado.")
       val newStock = product.stock + delta
+      val effectiveCost = unitCostCents ?: product.costPriceCents
+      val newCost = if (delta > 0.0 && unitCostCents != null) {
+        val currentStock = product.stock.coerceAtLeast(0.0)
+        if (currentStock + delta > 0.0) {
+          ((currentStock * product.costPriceCents.toDouble() + delta * unitCostCents.toDouble()) /
+            (currentStock + delta)).roundToLong()
+        } else {
+          unitCostCents
+        }
+      } else {
+        product.costPriceCents
+      }
       if (newStock < -0.0001 && !allowNegativeAuthorized) {
         throw BusinessRuleException(
           "Existencias insuficientes para ${product.name} (disponible: ${product.stock}). Requiere autorización expresa del administrador para quedar en negativo."
@@ -571,7 +587,7 @@ class NexoRepository(
       } else {
         cleanReason
       }
-      productDao.update(product.copy(stock = newStock, updatedAt = now))
+      productDao.update(product.copy(stock = newStock, costPriceCents = newCost, updatedAt = now))
       movementDao.insert(
         InventoryMovementEntity(
           productId = product.id,
@@ -581,7 +597,7 @@ class NexoRepository(
           quantityDelta = delta,
           previousStock = product.stock,
           newStock = newStock,
-          unitCostCents = product.costPriceCents,
+          unitCostCents = effectiveCost,
           reason = finalReason,
           referenceType = "MANUAL",
           performedBy = performedBy,

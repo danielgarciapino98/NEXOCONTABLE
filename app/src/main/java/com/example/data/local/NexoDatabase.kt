@@ -27,7 +27,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
     InventoryAuditItemEntity::class,
     ConsumedLicenseTokenEntity::class,
   ],
-  version = 3,
+  version = 4,
   exportSchema = false,
 )
 @TypeConverters(Converters::class)
@@ -220,13 +220,20 @@ abstract class NexoDatabase : RoomDatabase() {
       }
     }
 
+    /** v3 -> v4: método de valoración de mercancía (precio de venta por defecto). */
+    val MIGRATION_3_4 = object : Migration(3, 4) {
+      override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE business_config ADD COLUMN inventoryValuationMethod TEXT NOT NULL DEFAULT 'SALE_PRICE'")
+      }
+    }
+
     fun build(context: Context): NexoDatabase {
       return Room.databaseBuilder(
         context.applicationContext,
         NexoDatabase::class.java,
         DB_NAME,
       )
-        .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
         // Preserve user data across updates: never enable destructive fallback.
         .build()
     }

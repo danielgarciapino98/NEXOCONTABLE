@@ -225,6 +225,7 @@ class NexoBusinessLogicTest {
       dateFormatPattern = "dd/MM/yyyy",
       reportHeaderInfo = "Tel: 555-0101",
       reportFooterNote = "Gracias",
+      inventoryValuationMethod = "SALE_PRICE",
     ).getOrThrow()
 
     val historicalSale = db.saleDao().getSaleWithItems(cupSale.sale.id)!!
@@ -838,7 +839,11 @@ class NexoBusinessLogicTest {
     helper.close()
 
     val migratedDb = Room.databaseBuilder(context, NexoDatabase::class.java, dbName)
-      .addMigrations(NexoDatabase.MIGRATION_1_2, NexoDatabase.MIGRATION_2_3)
+      .addMigrations(
+        NexoDatabase.MIGRATION_1_2,
+        NexoDatabase.MIGRATION_2_3,
+        NexoDatabase.MIGRATION_3_4,
+      )
       .allowMainThreadQueries()
       .build()
 

@@ -530,6 +530,8 @@ class PdfGenerator(private val context: Context) {
   ): ReportPayload {
     val sym = config.currencySymbol
     val df = config.dateFormatPattern
+    val useCostValuation = config.inventoryValuationMethod == "COST_PRICE"
+    fun unitValue(p: ProductEntity): Long = if (useCostValuation) p.costPriceCents else p.salePriceCents
     val salesInRange = sales.filter { it.sale.timestamp in fromMs..toMs }
     val purchasesInRange = purchases.filter { it.purchase.purchaseDate in fromMs..toMs }
     val expensesInRange = expenses.filter { it.expenseDate in fromMs..toMs }
@@ -668,9 +670,9 @@ class PdfGenerator(private val context: Context) {
       )
 
       ReportType.INVENTORY -> {
-        val totalCostVal = products.sumOf { (it.stock.coerceAtLeast(0.0) * it.costPriceCents.toDouble()).toLong() }
-        val totalSaleVal = products.sumOf { (it.stock.coerceAtLeast(0.0) * it.salePriceCents.toDouble()).toLong() }
+        val totalVal = products.sumOf { (it.stock.coerceAtLeast(0.0) * unitValue(it).toDouble()).toLong() }
         val lowCount = products.count { it.stock <= it.minStock }
+        val valueLabel = if (useCostValuation) "Valor al Costo" else "Valor a Precio de Venta"
         ReportPayload(
           type = type,
           config = config,
@@ -679,15 +681,14 @@ class PdfGenerator(private val context: Context) {
           kpis = listOf(
             ReportKpi("Total Productos", "${products.size}", navyColor),
             ReportKpi("Stock Bajo", "$lowCount", if (lowCount > 0) redColor else greenColor),
-            ReportKpi("Valor al Costo", Formatters.formatMoney(totalCostVal, sym), blueColor),
-            ReportKpi("Valor Potencial Venta", Formatters.formatMoney(totalSaleVal, sym), greenColor),
+            ReportKpi(valueLabel, Formatters.formatMoney(totalVal, sym), blueColor),
           ),
           chartTitle = null,
           chartBars = emptyList(),
-          columns = listOf("Código", "Producto", "Categoría", "Stock", "Valor Costo"),
+          columns = listOf("Código", "Producto", "Categoría", "Stock", valueLabel),
           columnWeights = listOf(0.9f, 1.8f, 1.1f, 0.8f, 1.1f),
           rows = products.map { p ->
-            val v = (p.stock.coerceAtLeast(0.0) * p.costPriceCents.toDouble()).toLong()
+            val v = (p.stock.coerceAtLeast(0.0) * unitValue(p).toDouble()).toLong()
             listOf(
               p.code,
               p.name,
@@ -765,7 +766,7 @@ class PdfGenerator(private val context: Context) {
       }
 
       ReportType.FINANCIAL_SUMMARY -> {
-        val invVal = products.sumOf { (it.stock.coerceAtLeast(0.0) * it.costPriceCents.toDouble()).toLong() }
+        val invVal = products.sumOf { (it.stock.coerceAtLeast(0.0) * unitValue(it).toDouble()).toLong() }
         ReportPayload(
           type = type,
           config = config,
@@ -802,7 +803,11 @@ class PdfGenerator(private val context: Context) {
             listOf("Bancos / Transfermóvil", "Saldo acumulado en cuentas y Transfermóvil", Formatters.formatMoney(cashSummaryAllTime.bankTransferBalanceCents, sym)),
             listOf("Cobros con Tarjeta", "Saldo acumulado en canal tarjeta", Formatters.formatMoney(cashSummaryAllTime.cardBalanceCents, sym)),
             listOf("Total Fondos Disponibles", "Efectivo físico + bancos/Transfermóvil + tarjeta", Formatters.formatMoney(cashSummaryAllTime.availableBalanceCents, sym)),
-            listOf("Valor de Inventario", "${products.size} productos al costo promedio", Formatters.formatMoney(invVal, sym)),
+            listOf(
+              "Valor de Inventario",
+              "${products.size} productos " + if (useCostValuation) "al costo promedio" else "a precio de venta",
+              Formatters.formatMoney(invVal, sym),
+            ),
           ),
         )
       }

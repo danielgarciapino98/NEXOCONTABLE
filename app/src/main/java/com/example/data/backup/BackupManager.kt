@@ -281,6 +281,7 @@ class BackupManager(
       licenseActivatedAt = if (cfgJson.isNull("licenseActivatedAt") || !cfgJson.has("licenseActivatedAt")) null else cfgJson.optLong("licenseActivatedAt"),
       licenseEffectiveExpiresAt = if (cfgJson.isNull("licenseEffectiveExpiresAt") || !cfgJson.has("licenseEffectiveExpiresAt")) null else cfgJson.optLong("licenseEffectiveExpiresAt"),
       maxSeenTimestampMs = cfgJson.optLong("maxSeenTimestampMs", 0L),
+      inventoryValuationMethod = cfgJson.optString("inventoryValuationMethod", "SALE_PRICE"),
       updatedAt = cfgJson.optLong("updatedAt", System.currentTimeMillis()),
     )
 
@@ -610,6 +611,7 @@ class BackupManager(
     // activeLicenseToken, licenseActivatedAt y licenseEffectiveExpiresAt se excluyen
     // deliberadamente: la licencia vive en la bóveda cifrada, no en el respaldo.
     put("maxSeenTimestampMs", c.maxSeenTimestampMs)
+    put("inventoryValuationMethod", c.inventoryValuationMethod)
     put("updatedAt", c.updatedAt)
   }
 

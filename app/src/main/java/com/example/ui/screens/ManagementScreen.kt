@@ -103,6 +103,7 @@ fun ManagementScreen(
     dateFormatPattern: String,
     reportHeaderInfo: String,
     reportFooterNote: String,
+    inventoryValuationMethod: String,
   ) -> Unit,
   onChangePassword: (currentPwd: String, newPwd: String, onDone: () -> Unit) -> Unit,
   onVerifyAdminPassword: suspend (String) -> Boolean,
@@ -554,7 +555,7 @@ private fun SettingsTab(
   state: NexoAppState,
   isBusy: Boolean,
   onOpenLicenseTab: () -> Unit,
-  onSaveSettings: (String, String, String, String, String, String, String) -> Unit,
+  onSaveSettings: (String, String, String, String, String, String, String, String) -> Unit,
   onChangePassword: (String, String, () -> Unit) -> Unit,
   onLogout: () -> Unit,
 ) {
@@ -574,6 +575,10 @@ private fun SettingsTab(
   var dateFmtExpanded by remember { mutableStateOf(false) }
   var reportHeader by remember(config.reportHeaderInfo) { mutableStateOf(config.reportHeaderInfo) }
   var reportFooter by remember(config.reportFooterNote) { mutableStateOf(config.reportFooterNote) }
+  var valuationMethod by remember(config.inventoryValuationMethod) {
+    mutableStateOf(config.inventoryValuationMethod)
+  }
+  var valuationExpanded by remember { mutableStateOf(false) }
 
   var showPasswordDialog by remember { mutableStateOf(false) }
   var showCurrencyWarningDialog by remember { mutableStateOf(false) }
@@ -690,6 +695,30 @@ private fun SettingsTab(
             }
           }
 
+          Text("Método de valoración de mercancía", style = MaterialTheme.typography.labelMedium)
+          ExposedDropdownMenuBox(
+            expanded = valuationExpanded,
+            onExpandedChange = { valuationExpanded = !valuationExpanded },
+          ) {
+            OutlinedTextField(
+              value = if (valuationMethod == "COST_PRICE") "Costo de compra" else "Precio de venta",
+              onValueChange = {},
+              readOnly = true,
+              label = { Text("Valoración") },
+              trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = valuationExpanded) },
+              modifier = Modifier.menuAnchor(MenuAnchorType.PrimaryNotEditable).fillMaxWidth(),
+            )
+            ExposedDropdownMenu(expanded = valuationExpanded, onDismissRequest = { valuationExpanded = false }) {
+              listOf("SALE_PRICE" to "Precio de venta", "COST_PRICE" to "Costo de compra").forEach { (value, label) ->
+                DropdownMenuItem(
+                  text = { Text(label) },
+                  onClick = { valuationMethod = value; valuationExpanded = false },
+                  modifier = Modifier.testTag("valuation_$value"),
+                )
+              }
+            }
+          }
+
           OutlinedTextField(
             value = reportHeader,
             onValueChange = { reportHeader = it },
@@ -719,6 +748,7 @@ private fun SettingsTab(
                   selectedDateFormat,
                   reportHeader,
                   reportFooter,
+                  valuationMethod,
                 )
               }
             },
@@ -874,6 +904,7 @@ private fun SettingsTab(
               selectedDateFormat,
               reportHeader,
               reportFooter,
+              valuationMethod,
             )
           },
           modifier = Modifier.testTag("confirm_currency_change_button"),

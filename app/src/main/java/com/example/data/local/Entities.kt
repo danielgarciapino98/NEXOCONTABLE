@@ -61,6 +61,7 @@ data class BusinessConfigEntity(
   val licenseActivatedAt: Long? = null,
   val licenseEffectiveExpiresAt: Long? = null,
   val maxSeenTimestampMs: Long = 0L,
+  val inventoryValuationMethod: String = "SALE_PRICE",
   val updatedAt: Long = System.currentTimeMillis(),
 )
 

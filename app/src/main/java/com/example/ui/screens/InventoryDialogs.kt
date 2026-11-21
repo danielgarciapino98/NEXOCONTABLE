@@ -58,6 +58,8 @@ import com.example.ui.components.BarcodeScannerDialog
 import com.example.ui.components.ProductThumbnail
 import kotlinx.coroutines.launch
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Locale
 
 @Composable
 fun ProductFormDialog(
@@ -365,7 +367,14 @@ fun InventoryMovementDialog(
   product: ProductEntity,
   isBusy: Boolean,
   onDismiss: () -> Unit,
-  onConfirm: (type: MovementType, qty: Double, reason: String, allowNegativeAuthorized: Boolean) -> Unit,
+  onConfirm: (
+    type: MovementType,
+    qty: Double,
+    reason: String,
+    allowNegativeAuthorized: Boolean,
+    unitCostCents: Long?,
+    timestamp: Long?,
+  ) -> Unit,
   onVerifyAdminPassword: suspend (String) -> Boolean,
 ) {
   val movementOptions = listOf(
@@ -381,6 +390,8 @@ fun InventoryMovementDialog(
   var typeExpanded by remember { mutableStateOf(false) }
   var qtyInput by remember { mutableStateOf("1") }
   var reasonInput by remember { mutableStateOf("") }
+  var costInput by remember { mutableStateOf(Formatters.centsToInputString(product.costPriceCents)) }
+  var dateInput by remember { mutableStateOf(Formatters.formatDate(System.currentTimeMillis())) }
   var authorizeNegative by remember { mutableStateOf(false) }
   var errorText by remember { mutableStateOf<String?>(null) }
 
@@ -451,6 +462,25 @@ fun InventoryMovementDialog(
           modifier = Modifier.fillMaxWidth(),
         )
 
+        if (selectedType in listOf(MovementType.ENTRY, MovementType.RETURN_IN, MovementType.PURCHASE)) {
+          OutlinedTextField(
+            value = costInput,
+            onValueChange = { costInput = it; errorText = null },
+            label = { Text("Costo unitario de la entrada") },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+          )
+        }
+
+        OutlinedTextField(
+          value = dateInput,
+          onValueChange = { dateInput = it; errorText = null },
+          label = { Text("Fecha (dd/MM/yyyy)") },
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth(),
+        )
+
         Row(
           modifier = Modifier.fillMaxWidth(),
           verticalAlignment = Alignment.CenterVertically,
@@ -481,6 +511,19 @@ fun InventoryMovementDialog(
             errorText = "El motivo es obligatorio."
             return@Button
           }
+          val incoming = selectedType in listOf(MovementType.ENTRY, MovementType.RETURN_IN, MovementType.PURCHASE)
+          val cost = if (incoming) Formatters.parseMoneyToCents(costInput) else null
+          val dateMs = runCatching {
+            SimpleDateFormat("dd/MM/yyyy", Locale.getDefault()).parse(dateInput)?.time
+          }.getOrNull()
+          if (incoming && (cost == null || cost < 0L)) {
+            errorText = "Costo unitario inválido."
+            return@Button
+          }
+          if (dateMs == null) {
+            errorText = "Fecha inválida. Usa dd/MM/yyyy."
+            return@Button
+          }
           val delta = when (selectedType) {
             MovementType.ENTRY, MovementType.RETURN_IN, MovementType.PURCHASE -> kotlin.math.abs(qty)
             MovementType.ADJUSTMENT -> qty
@@ -496,7 +539,7 @@ fun InventoryMovementDialog(
             adminAuthError = null
             showAdminPrompt = true
           } else {
-            onConfirm(selectedType, qty, reasonInput, false)
+            onConfirm(selectedType, qty, reasonInput, false, cost, dateMs)
           }
         },
         enabled = !isBusy,
@@ -520,7 +563,12 @@ fun InventoryMovementDialog(
           if (onVerifyAdminPassword(pwd)) {
             showAdminPrompt = false
             val (t, q, r) = pendingNegativeSubmit!!
-            onConfirm(t, q, r, true)
+            val incomingNegative = t in listOf(MovementType.ENTRY, MovementType.RETURN_IN, MovementType.PURCHASE)
+            val costNegative = if (incomingNegative) Formatters.parseMoneyToCents(costInput) else null
+            val dateNegative = runCatching {
+              SimpleDateFormat("dd/MM/yyyy", Locale.getDefault()).parse(dateInput)?.time
+            }.getOrNull()
+            onConfirm(t, q, r, true, costNegative, dateNegative)
           } else {
             adminAuthError = "Contraseña o PIN incorrecto."
           }

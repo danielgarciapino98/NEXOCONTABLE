@@ -91,6 +91,8 @@ fun InventoryScreen(
     quantity: Double,
     reason: String,
     allowNegativeAuthorized: Boolean,
+    unitCostCents: Long?,
+    timestamp: Long?,
     onDone: () -> Unit,
   ) -> Unit,
   onVerifyAdminPassword: suspend (String) -> Boolean,
@@ -503,8 +505,8 @@ fun InventoryScreen(
       product = target,
       isBusy = isBusy,
       onDismiss = { movementTargetProduct = null },
-      onConfirm = { type, qty, reason, allowNeg ->
-        onRecordMovement(target.id, type, qty, reason, allowNeg) {
+      onConfirm = { type, qty, reason, allowNeg, cost, dateMs ->
+        onRecordMovement(target.id, type, qty, reason, allowNeg, cost, dateMs) {
           movementTargetProduct = null
         }
       },
