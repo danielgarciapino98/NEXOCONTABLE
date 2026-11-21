@@ -1,4 +1,4 @@
-package com.example
+﻿package com.example
 
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
@@ -98,7 +98,7 @@ class TestShadowPdfDocument {
 }
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36], shadows = [TestShadowPdfDocument::class, TestShadowPdfDocumentPage::class])
+@Config(sdk = [35], shadows = [TestShadowPdfDocument::class, TestShadowPdfDocumentPage::class])
 class NexoBusinessLogicTest {
 
   private lateinit var context: Context
@@ -174,7 +174,7 @@ class NexoBusinessLogicTest {
   fun `CUP currency formatting, seed denominations, and currency switch preserve historical sale currency`() = runBlocking {
     repository.setupBusinessAndAdmin(
       businessName = "Bodega La Habana",
-      ownerName = "Marcos Díaz",
+      ownerName = "Marcos DÃ­az",
       username = "admin",
       password = "1234",
       currencyCode = "CUP",
@@ -219,7 +219,7 @@ class NexoBusinessLogicTest {
     // Switching currency to USD must NOT alter historical sale amount or stored currency
     repository.updateBusinessSettings(
       businessName = "Bodega La Habana",
-      ownerName = "Marcos Díaz",
+      ownerName = "Marcos DÃ­az",
       currencyCode = "USD",
       currencySymbol = "$",
       dateFormatPattern = "dd/MM/yyyy",
@@ -236,8 +236,8 @@ class NexoBusinessLogicTest {
   @Test
   fun `purchases weighted average cost sales inventory deduction out-of-stock block expenses and reports work end to end`() = runBlocking {
     repository.setupBusinessAndAdmin(
-      businessName = "Ferretería Norte",
-      ownerName = "Ana Pérez",
+      businessName = "FerreterÃ­a Norte",
+      ownerName = "Ana PÃ©rez",
       username = "admin",
       password = "1234",
       currencyCode = "USD",
@@ -280,17 +280,17 @@ class NexoBusinessLogicTest {
       purchaseDate = now,
       lines = listOf(PurchaseCartLine(product.id, 10.0, 2_000L)),
       paymentMethod = PaymentMethod.CASH,
-      notes = "Reposición",
+      notes = "ReposiciÃ³n",
       performedBy = "admin",
     ).getOrThrow()
 
     // Credit purchase (Accounts Payable): must NOT deduct cash yet
     val creditPurchaseId = repository.confirmPurchase(
-      supplierName = "Proveedor Crédito",
+      supplierName = "Proveedor CrÃ©dito",
       purchaseDate = now,
       lines = listOf(PurchaseCartLine(product.id, 5.0, 1_500L)),
       paymentMethod = PaymentMethod.CREDIT,
-      notes = "A 30 días",
+      notes = "A 30 dÃ­as",
       performedBy = "admin",
     ).getOrThrow()
     assertFalse(db.purchaseDao().getById(creditPurchaseId)!!.isPaid)
@@ -425,7 +425,7 @@ class NexoBusinessLogicTest {
     val prod = repository.saveProduct(
       existingId = null,
       code = "CAF-01",
-      name = "Café Serrano",
+      name = "CafÃ© Serrano",
       description = "250g",
       category = "Alimentos",
       costPriceCents = 10_000L,
@@ -508,7 +508,7 @@ class NexoBusinessLogicTest {
     repository.saveProduct(
       existingId = null,
       code = "SKU1",
-      name = "Café Molido",
+      name = "CafÃ© Molido",
       description = "",
       category = "Alimentos",
       costPriceCents = 300L,
@@ -537,9 +537,9 @@ class NexoBusinessLogicTest {
     assertEquals(1, preview.accountsCount)
 
     // Tampered backup must be rejected without touching live DB
-    val tampered = validJson.replace("Café Molido", "Café Alterado")
+    val tampered = validJson.replace("CafÃ© Molido", "CafÃ© Alterado")
     assertTrue(backupManager.validateBackup(tampered).isFailure)
-    assertEquals("Café Molido", db.productDao().getByCode("SKU1")!!.name)
+    assertEquals("CafÃ© Molido", db.productDao().getByCode("SKU1")!!.name)
 
     // Wipe DB and delete original files to verify Base64 photo/QR restoration
     File(prodPhotoPath).delete()
@@ -550,7 +550,7 @@ class NexoBusinessLogicTest {
     backupManager.restoreVerifiedBackup(preview).getOrThrow()
     val restoredProd = db.productDao().getByCode("SKU1")!!
     val restoredAcc = db.paymentAccountDao().getAll().first()
-    assertEquals("Café Molido", restoredProd.name)
+    assertEquals("CafÃ© Molido", restoredProd.name)
     assertTrue(File(restoredProd.imagePath!!).exists())
     assertTrue(File(restoredAcc.qrImagePath!!).exists())
   }
@@ -861,3 +861,4 @@ class NexoBusinessLogicTest {
     }
   }
 }
+

@@ -1,4 +1,4 @@
-package com.example
+﻿package com.example
 
 import android.content.Context
 import androidx.compose.ui.test.assertIsDisplayed
@@ -21,7 +21,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36])
+@Config(sdk = [35])
 class ExampleRobolectricTest {
 
   @get:Rule
@@ -65,7 +65,7 @@ class ExampleRobolectricTest {
 
     // Complete initial local setup
     composeTestRule.onNodeWithTag("setup_business_name").performScrollTo().performTextInput("Tienda Central")
-    composeTestRule.onNodeWithTag("setup_owner_name").performScrollTo().performTextInput("Laura Gómez")
+    composeTestRule.onNodeWithTag("setup_owner_name").performScrollTo().performTextInput("Laura GÃ³mez")
     composeTestRule.onNodeWithTag("setup_password").performScrollTo().performTextInput("1234")
     composeTestRule.onNodeWithTag("setup_confirm_password").performScrollTo().performTextInput("1234")
     composeTestRule.onNodeWithTag("setup_submit_button").performScrollTo().performClick()
@@ -116,3 +116,4 @@ class ExampleRobolectricTest {
     composeTestRule.onNodeWithTag("request_license_code_button").assertIsDisplayed()
   }
 }
+
