@@ -305,8 +305,8 @@ fun ProductFormDialog(
           }
           val costCents = Formatters.parseMoneyToCents(costInput)
           val saleCents = Formatters.parseMoneyToCents(saleInput)
-          val stock = stockInput.replace(",", ".").toDoubleOrNull()
-          val minStock = minStockInput.replace(",", ".").toDoubleOrNull()
+          val stock = Formatters.parseQuantity(stockInput)
+          val minStock = Formatters.parseQuantity(minStockInput)
           when {
             cleanCode.isEmpty() -> errorText = "Código requerido."
             duplicate != null -> errorText = "El código $cleanCode ya pertenece a ${duplicate.name}."
@@ -502,7 +502,7 @@ fun InventoryMovementDialog(
     confirmButton = {
       Button(
         onClick = {
-          val qty = qtyInput.replace(",", ".").toDoubleOrNull()
+          val qty = Formatters.parseQuantity(qtyInput)
           if (qty == null || (selectedType != MovementType.ADJUSTMENT && qty <= 0.0) || qty == 0.0) {
             errorText = "Ingresa una cantidad válida."
             return@Button

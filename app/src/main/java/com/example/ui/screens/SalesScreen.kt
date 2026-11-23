@@ -84,6 +84,7 @@ fun SalesScreen(
     notes: String,
     customerName: String,
     paymentAccountId: Long?,
+    onDone: () -> Unit,
   ) -> Unit,
   onOpenReceipt: (SaleWithItems) -> Unit,
   onDismissReceipt: () -> Unit,
@@ -103,7 +104,6 @@ fun SalesScreen(
   var showCheckoutDialog by remember { mutableStateOf(false) }
   var editingQtyEntry by remember { mutableStateOf<SaleCartEntry?>(null) }
   var showPosScanner by remember { mutableStateOf(false) }
-  var notFoundScannedCode by remember { mutableStateOf<String?>(null) }
 
   val filteredProducts = remember(state.products, productSearch) {
     val q = productSearch.trim().lowercase()
@@ -445,27 +445,6 @@ fun SalesScreen(
     )
   }
 
-  notFoundScannedCode?.let { missingCode ->
-    AlertDialog(
-      onDismissRequest = { notFoundScannedCode = null },
-      title = { Text("Código no encontrado") },
-      text = {
-        Text("No existe ningún producto registrado con el código \"$missingCode\". ¿Deseas crearlo ahora en Inventario?")
-      },
-      confirmButton = {
-        Button(onClick = {
-          notFoundScannedCode = null
-          onBarcodeNotFoundCreateProduct(missingCode)
-        }) {
-          Text("Crear producto")
-        }
-      },
-      dismissButton = {
-        TextButton(onClick = { notFoundScannedCode = null }) { Text("Cerrar") }
-      },
-    )
-  }
-
   if (showCheckoutDialog) {
     val activeCurrencyCode = state.config?.currencyCode ?: "CUP"
     val matchingDenominations = remember(state.cashDenominations, activeCurrencyCode) {
@@ -482,8 +461,9 @@ fun SalesScreen(
       isBusy = isBusy,
       onDismiss = { showCheckoutDialog = false },
       onConfirm = { discountCents, method, amountPaidCents, notes, customerName, paymentAccountId ->
-        onConfirmSale(discountCents, method, amountPaidCents, notes, customerName, paymentAccountId)
-        showCheckoutDialog = false
+        onConfirmSale(discountCents, method, amountPaidCents, notes, customerName, paymentAccountId) {
+          showCheckoutDialog = false
+        }
       },
     )
   }
@@ -527,7 +507,7 @@ fun SalesScreen(
       },
       confirmButton = {
         Button(onClick = {
-          val parsed = qtyText.replace(",", ".").toDoubleOrNull()
+          val parsed = Formatters.parseQuantity(qtyText)
           when {
             parsed == null || parsed <= 0.0 -> qtyError = "Ingresa una cantidad mayor a cero."
             parsed > entry.product.stock -> qtyError = "Supera el stock disponible."

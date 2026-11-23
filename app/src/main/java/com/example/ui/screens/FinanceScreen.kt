@@ -98,7 +98,7 @@ fun FinanceScreen(
   onAddToPurchaseCart: (ProductEntity, Double, Long) -> Unit,
   onRemoveFromPurchaseCart: (Long) -> Unit,
   onConfirmPurchase: (supplier: String, dateMs: Long, method: PaymentMethod, notes: String, onDone: () -> Unit) -> Unit,
-  onMarkPurchasePaid: (purchaseId: Long, method: PaymentMethod) -> Unit,
+  onMarkPurchasePaid: (purchaseId: Long, method: PaymentMethod, onDone: () -> Unit) -> Unit,
   onCreateProduct: (
     code: String,
     name: String,
@@ -188,7 +188,7 @@ private fun PurchasesTab(
   onAddToPurchaseCart: (ProductEntity, Double, Long) -> Unit,
   onRemoveFromPurchaseCart: (Long) -> Unit,
   onConfirmPurchase: (String, Long, PaymentMethod, String, () -> Unit) -> Unit,
-  onMarkPurchasePaid: (Long, PaymentMethod) -> Unit,
+  onMarkPurchasePaid: (Long, PaymentMethod, () -> Unit) -> Unit,
   onCreateProduct: (
     code: String,
     name: String,
@@ -326,8 +326,9 @@ private fun PurchasesTab(
       confirmButton = {
         Button(
           onClick = {
-            onMarkPurchasePaid(target.id, selectedPayMethod)
-            pendingPayPurchase = null
+            onMarkPurchasePaid(target.id, selectedPayMethod) {
+              pendingPayPurchase = null
+            }
           },
           enabled = !isBusy,
         ) {
@@ -488,7 +489,7 @@ private fun NewPurchaseDialog(
             IconButton(
               onClick = {
                 val p = selectedProduct ?: return@IconButton
-                val q = qtyInput.replace(",", ".").toDoubleOrNull()
+                val q = Formatters.parseQuantity(qtyInput)
                 val c = Formatters.parseMoneyToCents(unitCostInput)
                 if (q == null || q <= 0.0 || c == null || c < 0L) {
                   errorText = "Cantidad o costo inválido."

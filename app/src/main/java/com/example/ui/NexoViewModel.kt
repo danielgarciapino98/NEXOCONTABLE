@@ -512,6 +512,7 @@ class NexoViewModel(
     notes: String,
     customerName: String = "",
     paymentAccountId: Long? = null,
+    onDone: () -> Unit = {},
   ) {
     if (_isBusy.value) return
     val lines = _saleCart.value.map { SaleCartLine(it.product.id, it.quantity) }
@@ -532,6 +533,7 @@ class NexoViewModel(
           _saleCart.value = emptyList()
           _lastCompletedSale.value = sale
           notify("Venta ${sale.sale.receiptNumber} confirmada")
+          onDone()
         }.onFailure {
           notify(it.message ?: "Error al confirmar la venta")
         }
@@ -602,14 +604,14 @@ class NexoViewModel(
     }
   }
 
-  fun markPurchaseAsPaid(purchaseId: Long, method: PaymentMethod) {
+  fun markPurchaseAsPaid(purchaseId: Long, method: PaymentMethod, onDone: () -> Unit = {}) {
     if (_isBusy.value) return
     val user = (appState.value.authState as? AuthGateState.Authenticated)?.username ?: "admin"
     viewModelScope.launch {
       _isBusy.value = true
       try {
         repository.markPurchaseAsPaid(purchaseId, method, user)
-          .onSuccess { notify("Pago de compra registrado en caja") }
+          .onSuccess { notify("Pago de entrada registrado en caja"); onDone() }
           .onFailure { notify(it.message ?: "Error al registrar pago") }
       } finally {
         _isBusy.value = false

@@ -1,7 +1,11 @@
 package com.example.ui.components
 
 import android.Manifest
+import android.app.Activity
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
+import android.provider.Settings
 import android.media.AudioManager
 import android.media.ToneGenerator
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -73,6 +77,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.core.Formatters
@@ -301,8 +306,25 @@ fun BarcodeScannerDialog(
                 style = MaterialTheme.typography.bodySmall,
               )
               if (!hasPermission) {
-                OutlinedButton(onClick = { permissionLauncher.launch(Manifest.permission.CAMERA) }) {
-                  Text("Conceder permiso de cámara")
+                val activity = context as? Activity
+                val permanentlyDenied = permissionRequested && activity != null &&
+                  !ActivityCompat.shouldShowRequestPermissionRationale(activity, Manifest.permission.CAMERA)
+                if (permanentlyDenied) {
+                  OutlinedButton(onClick = {
+                    runCatching {
+                      val intent = Intent(
+                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.parse("package:${context.packageName}"),
+                      ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                      context.startActivity(intent)
+                    }
+                  }) {
+                    Text("Abrir ajustes de permisos")
+                  }
+                } else {
+                  OutlinedButton(onClick = { permissionLauncher.launch(Manifest.permission.CAMERA) }) {
+                    Text("Conceder permiso de cámara")
+                  }
                 }
               }
             }

@@ -297,6 +297,7 @@ fun PaymentAccountsTab(
   val nexo = LocalNexoColors.current
   val canWrite = state.licenseStatus.canWrite
   var editingAccount by remember { mutableStateOf<PaymentAccountEntity?>(null) }
+  var pendingDeleteAccount by remember { mutableStateOf<Long?>(null) }
   var showCreateDialog by remember { mutableStateOf(false) }
 
   LazyColumn(
@@ -371,7 +372,7 @@ fun PaymentAccountsTab(
               IconButton(onClick = { editingAccount = acc }) {
                 Icon(Icons.Outlined.Edit, contentDescription = "Editar cuenta")
               }
-              IconButton(onClick = { onDeletePaymentAccount(acc.id) }) {
+              IconButton(onClick = { pendingDeleteAccount = acc.id }) {
                 Icon(Icons.Outlined.DeleteOutline, contentDescription = "Eliminar cuenta", tint = nexo.loss)
               }
             }
@@ -411,6 +412,21 @@ fun PaymentAccountsTab(
       },
     )
     }
+  }
+
+  pendingDeleteAccount?.let { id ->
+    AlertDialog(
+      onDismissRequest = { pendingDeleteAccount = null },
+      title = { Text("Eliminar cuenta de cobro") },
+      text = { Text("¿Seguro que quieres eliminar esta cuenta o tarjeta? El historial de ventas no se modificará.") },
+      confirmButton = {
+        TextButton(onClick = {
+          onDeletePaymentAccount(id)
+          pendingDeleteAccount = null
+        }) { Text("Eliminar") }
+      },
+      dismissButton = { TextButton(onClick = { pendingDeleteAccount = null }) { Text("Cancelar") } },
+    )
   }
 }
 

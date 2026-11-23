@@ -502,6 +502,7 @@ private fun ManageDenominationsDialog(
   var labelInput by remember { mutableStateOf("") }
   var isCoin by remember { mutableStateOf(false) }
   var err by remember { mutableStateOf<String?>(null) }
+  var pendingDeleteDenom by remember { mutableStateOf<Long?>(null) }
 
   AlertDialog(
     onDismissRequest = onDismiss,
@@ -578,7 +579,7 @@ private fun ManageDenominationsDialog(
               Icon(Icons.Outlined.Edit, contentDescription = "Editar")
             }
             IconButton(
-              onClick = { onDelete(denom.id) },
+              onClick = { pendingDeleteDenom = denom.id },
               modifier = Modifier.size(36.dp),
             ) {
               Icon(Icons.Outlined.DeleteOutline, contentDescription = "Eliminar")
@@ -591,4 +592,19 @@ private fun ManageDenominationsDialog(
       TextButton(onClick = onDismiss) { Text("Cerrar") }
     },
   )
+
+  pendingDeleteDenom?.let { id ->
+    AlertDialog(
+      onDismissRequest = { pendingDeleteDenom = null },
+      title = { Text("Eliminar denominación") },
+      text = { Text("¿Seguro que quieres eliminar esta denominación? El historial de cuadres no se modificará.") },
+      confirmButton = {
+        TextButton(onClick = {
+          onDelete(id)
+          pendingDeleteDenom = null
+        }) { Text("Eliminar") }
+      },
+      dismissButton = { TextButton(onClick = { pendingDeleteDenom = null }) { Text("Cancelar") } },
+    )
+  }
 }
