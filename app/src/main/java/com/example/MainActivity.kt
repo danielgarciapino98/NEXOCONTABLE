@@ -1,6 +1,7 @@
 package com.example
 
 import android.os.Bundle
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -97,6 +98,10 @@ private val NAV_ITEMS = listOf(
 )
 
 class MainActivity : ComponentActivity() {
+  private var nexoViewModel: NexoViewModel? = null
+  private val scanBuffer = StringBuilder()
+  private var scanFirstTime = 0L
+
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     enableEdgeToEdge()
@@ -105,9 +110,38 @@ class MainActivity : ComponentActivity() {
     setContent {
       NexoContableTheme {
         val viewModel: NexoViewModel = viewModel(factory = NexoViewModel.factory(container))
+        nexoViewModel = viewModel
         NexoContableRoot(viewModel = viewModel)
       }
     }
+  }
+
+  /** Captura de pistola lectora HID: rafaga de caracteres + Enter. */
+  override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+    val vm = nexoViewModel
+    if (event.action == KeyEvent.ACTION_DOWN && vm != null) {
+      when (event.keyCode) {
+        KeyEvent.KEYCODE_ENTER -> {
+          val code = scanBuffer.toString().trim()
+          val elapsed = System.currentTimeMillis() - scanFirstTime
+          val looksLikeScan = code.length >= 3 && elapsed <= 1_000L &&
+            code.all { it.isLetterOrDigit() }
+          scanBuffer.setLength(0)
+          if (looksLikeScan) {
+            vm.handleHardwareScan(code)
+            return true
+          }
+        }
+        else -> {
+          val ch = event.unicodeChar
+          if (ch > 0 && !Character.isISOControl(ch)) {
+            if (scanBuffer.isEmpty()) scanFirstTime = System.currentTimeMillis()
+            scanBuffer.append(ch.toChar())
+          }
+        }
+      }
+    }
+    return super.dispatchKeyEvent(event)
   }
 }
 
@@ -184,6 +218,9 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
         val backStackEntry by navController.currentBackStackEntryAsState()
         val currentDestination = backStackEntry?.destination
         val isAuditsRoute = currentDestination?.route == NexoRoutes.AUDITS
+        LaunchedEffect(currentDestination?.route) {
+          viewModel.setCurrentRoute(currentDestination?.route ?: NexoRoutes.DASHBOARD)
+        }
 
         var inventoryLowStockFilter by remember { mutableStateOf(false) }
         var managementSubTab by remember { mutableIntStateOf(0) }

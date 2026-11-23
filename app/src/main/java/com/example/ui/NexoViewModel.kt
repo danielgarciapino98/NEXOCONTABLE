@@ -210,6 +210,25 @@ class NexoViewModel(
     initialValue = NexoAppState(),
   )
 
+  private var currentRoute: String = "dashboard"
+
+  fun setCurrentRoute(route: String) {
+    currentRoute = route
+  }
+
+  /** Procesa un código leído por la pistola OTG (HID). */
+  fun handleHardwareScan(code: String) {
+    val product = appState.value.products.firstOrNull {
+      it.code.equals(code, ignoreCase = true)
+    }
+    if (product != null) {
+      notify("Producto: ${product.name}")
+      if (currentRoute == "sales") addToSaleCart(product)
+    } else {
+      notify("Código $code no encontrado")
+    }
+  }
+
   private val _isBusy = MutableStateFlow(false)
   val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
 
