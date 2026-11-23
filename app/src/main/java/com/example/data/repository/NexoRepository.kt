@@ -34,9 +34,11 @@ import com.example.data.local.SaleItemEntity
 import com.example.data.local.SaleWithItems
 import com.example.data.local.SessionPreferences
 import com.example.data.local.UserAccountEntity
+import com.example.data.local.WorkShiftEntity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 import java.util.UUID
 import kotlin.math.abs
 import kotlin.math.roundToLong
@@ -124,6 +126,7 @@ class NexoRepository(
   private val cashAuditDao = db.cashAuditDao()
   private val invAuditDao = db.inventoryAuditDao()
   private val consumedTokenDao = db.consumedLicenseTokenDao()
+  private val workShiftDao = db.workShiftDao()
 
   val businessConfigFlow: Flow<BusinessConfigEntity?> = configDao.observeConfig()
   val usersFlow = userDao.observeUsers()
@@ -137,6 +140,8 @@ class NexoRepository(
   val cashDenominationsFlow: Flow<List<CashDenominationEntity>> = denominationDao.observeActiveDenominations()
   val cashAuditsFlow: Flow<List<CashAuditEntity>> = cashAuditDao.observeAll()
   val inventoryAuditsFlow: Flow<List<InventoryAuditWithItems>> = invAuditDao.observeAllWithItems()
+  val activeShiftFlow: Flow<WorkShiftEntity?> = workShiftDao.observeActive()
+  val workShiftsFlow: Flow<List<WorkShiftEntity>> = workShiftDao.observeAll()
   val loggedInUsernameFlow: Flow<String?> = sessionPreferences.loggedInUsername
   val maxObservedTimeMsFlow: Flow<Long> = sessionPreferences.maxObservedTimeMs
 
@@ -150,6 +155,106 @@ class NexoRepository(
     if (cfg != null && now > cfg.maxSeenTimestampMs) {
       configDao.upsertConfig(cfg.copy(maxSeenTimestampMs = now))
     }
+  }
+
+  private suspend fun currentShiftId(): Long? = workShiftDao.getActive()?.id
+
+  suspend fun openShift(openingCashCents: Long, notes: String, username: String): Result<Long> = runCatching {
+    ensureWriteLicenseAllowed()
+    if (openingCashCents < 0L) throw BusinessRuleException("El efectivo inicial no puede ser negativo.")
+    if (workShiftDao.getActive() != null) throw BusinessRuleException("Ya hay un turno abierto. Ciérralo antes de abrir otro.")
+    val now = System.currentTimeMillis()
+    val id = workShiftDao.insert(
+      WorkShiftEntity(
+        openedAt = now,
+        username = username,
+        openingCashCents = openingCashCents,
+        notes = notes.trim(),
+      )
+    )
+    if (openingCashCents > 0L) {
+      cashDao.insert(
+        CashMovementEntity(
+          type = CashMovementType.OPENING,
+          amountCents = openingCashCents,
+          isIncome = true,
+          paymentChannel = PaymentMethod.CASH.label,
+          description = "Apertura de turno",
+          performedBy = username,
+          timestamp = now,
+          shiftId = id,
+        )
+      )
+    }
+    id
+  }
+
+  suspend fun closeShift(
+    shiftId: Long,
+    countedCashCents: Long,
+    breakdownJson: String,
+    notes: String,
+    username: String,
+  ): Result<Long> = runCatching {
+    ensureWriteLicenseAllowed()
+    val shift = workShiftDao.getById(shiftId) ?: throw BusinessRuleException("Turno no encontrado.")
+    if (shift.closedAt != null) throw BusinessRuleException("El turno ya está cerrado.")
+    if (countedCashCents < 0L) throw BusinessRuleException("El efectivo contado no puede ser negativo.")
+
+    val sales = saleDao.getAllSales().filter { it.shiftId == shiftId }
+    val expenses = expenseDao.getAll().filter { it.shiftId == shiftId }
+    val cash = cashDao.getAll().filter { it.shiftId == shiftId }
+    val salesCash = sales.filter { it.paymentMethod == PaymentMethod.CASH.label }.sumOf { it.totalCents }
+    val salesTransfer = sales.filter { it.paymentMethod == PaymentMethod.TRANSFER.label }.sumOf { it.totalCents }
+    val expensesCash = expenses.filter { it.paymentMethod == PaymentMethod.CASH.label }.sumOf { it.amountCents }
+    val manualIn = cash.filter { it.type == CashMovementType.MANUAL_IN && it.shiftId == shiftId && it.paymentChannel == PaymentMethod.CASH.label }.sumOf { it.amountCents }
+    val manualOut = cash.filter { it.type == CashMovementType.MANUAL_OUT && it.shiftId == shiftId && it.paymentChannel == PaymentMethod.CASH.label }.sumOf { it.amountCents }
+    val expected = shift.openingCashCents + salesCash + manualIn - expensesCash - manualOut
+
+    val summary = JSONObject().apply {
+      put("salesCashCents", salesCash)
+      put("salesTransferCents", salesTransfer)
+      put("expensesCents", expenses.sumOf { it.amountCents })
+      put("manualInCents", manualIn)
+      put("manualOutCents", manualOut)
+      put("salesCount", sales.size)
+      put("expensesCount", expenses.size)
+    }.toString()
+
+    val now = System.currentTimeMillis()
+    workShiftDao.update(
+      shift.copy(
+        closedAt = now,
+        expectedCashCents = expected,
+        countedCashCents = countedCashCents,
+        differenceCents = countedCashCents - expected,
+        notes = if (notes.isBlank()) shift.notes else "${shift.notes} ${notes.trim()}".trim(),
+        summaryJson = summary,
+        denominationBreakdownJson = breakdownJson,
+      )
+    )
+    cashAuditDao.insert(
+      CashAuditEntity(
+        auditDate = now,
+        openingBalanceCents = shift.openingCashCents,
+        cashSalesCents = salesCash,
+        transferSalesCents = salesTransfer,
+        transfermovilSalesCents = 0L,
+        otherPaymentSalesCents = 0L,
+        otherInflowsCents = manualIn,
+        expensesCents = expensesCash,
+        purchasePaymentsCents = 0L,
+        otherOutflowsCents = manualOut,
+        expectedCashCents = expected,
+        countedCashCents = countedCashCents,
+        differenceCents = countedCashCents - expected,
+        denominationBreakdownJson = breakdownJson,
+        notes = notes.trim(),
+        performedBy = username,
+        createdAt = now,
+      )
+    )
+    shiftId
   }
 
   suspend fun getBusinessConfig(): BusinessConfigEntity? = configDao.getConfig()
@@ -716,6 +821,7 @@ class NexoRepository(
           notes = notes.trim(),
           performedBy = performedBy,
           timestamp = now,
+          shiftId = currentShiftId(),
         )
       )
 
@@ -736,6 +842,7 @@ class NexoRepository(
             referenceId = newSaleId,
             performedBy = performedBy,
             timestamp = now,
+            shiftId = currentShiftId(),
           )
         )
       }
@@ -866,6 +973,7 @@ class NexoRepository(
             referenceId = purchaseId,
             performedBy = performedBy,
             timestamp = purchaseDate,
+            shiftId = currentShiftId(),
           )
         )
       }
@@ -895,6 +1003,7 @@ class NexoRepository(
             referenceId = purchase.id,
             performedBy = performedBy,
             timestamp = now,
+            shiftId = currentShiftId(),
           )
         )
       }
@@ -935,6 +1044,7 @@ class NexoRepository(
           performedBy = performedBy,
           expenseDate = expenseDate,
           createdAt = now,
+          shiftId = currentShiftId(),
         )
       )
 
@@ -949,6 +1059,7 @@ class NexoRepository(
           referenceId = expenseId,
           performedBy = performedBy,
           timestamp = expenseDate,
+          shiftId = currentShiftId(),
         )
       )
       expenseId
@@ -983,6 +1094,7 @@ class NexoRepository(
         referenceType = "MANUAL_CASH",
         performedBy = performedBy,
         timestamp = System.currentTimeMillis(),
+        shiftId = currentShiftId(),
       )
     )
   }

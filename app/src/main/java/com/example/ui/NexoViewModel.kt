@@ -28,6 +28,7 @@ import com.example.data.local.PaymentMethod
 import com.example.data.local.ProductEntity
 import com.example.data.local.PurchaseWithItems
 import com.example.data.local.SaleWithItems
+import com.example.data.local.WorkShiftEntity
 import com.example.data.pdf.PdfGenerator
 import com.example.data.pdf.ReportPayload
 import com.example.data.pdf.ReportType
@@ -150,6 +151,18 @@ class NexoViewModel(
       delay(60_000L)
     }
   }
+
+  val activeShift: StateFlow<WorkShiftEntity?> = repository.activeShiftFlow.stateIn(
+    scope = viewModelScope,
+    started = SharingStarted.WhileSubscribed(5000),
+    initialValue = null,
+  )
+
+  val workShifts: StateFlow<List<WorkShiftEntity>> = repository.workShiftsFlow.stateIn(
+    scope = viewModelScope,
+    started = SharingStarted.WhileSubscribed(5000),
+    initialValue = emptyList(),
+  )
 
   val licenseReserve: StateFlow<LicenseReserveState> = licenseVault?.state
     ?: MutableStateFlow(LicenseReserveState()).asStateFlow()
@@ -658,6 +671,42 @@ class NexoViewModel(
           .onFailure { notify(it.message ?: "Error al registrar movimiento de caja") }
       } catch (e: Exception) {
         notify(e.message ?: "Error inesperado en movimiento de caja")
+      } finally {
+        _isBusy.value = false
+      }
+    }
+  }
+
+  fun openShift(openingCashCents: Long, notes: String, onDone: () -> Unit) {
+    if (_isBusy.value) return
+    val user = (appState.value.authState as? AuthGateState.Authenticated)?.username ?: "admin"
+    viewModelScope.launch {
+      _isBusy.value = true
+      try {
+        repository.openShift(openingCashCents, notes, user)
+          .onSuccess { notify("Turno abierto correctamente"); onDone() }
+          .onFailure { notify(it.message ?: "No se pudo abrir el turno") }
+      } finally {
+        _isBusy.value = false
+      }
+    }
+  }
+
+  fun closeShift(
+    shiftId: Long,
+    countedCashCents: Long,
+    breakdownJson: String,
+    notes: String,
+    onDone: () -> Unit,
+  ) {
+    if (_isBusy.value) return
+    val user = (appState.value.authState as? AuthGateState.Authenticated)?.username ?: "admin"
+    viewModelScope.launch {
+      _isBusy.value = true
+      try {
+        repository.closeShift(shiftId, countedCashCents, breakdownJson, notes, user)
+          .onSuccess { notify("Turno cerrado y cuadre guardado"); onDone() }
+          .onFailure { notify(it.message ?: "No se pudo cerrar el turno") }
       } finally {
         _isBusy.value = false
       }

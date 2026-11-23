@@ -353,6 +353,27 @@ interface InventoryAuditDao {
 }
 
 @Dao
+interface WorkShiftDao {
+  @Query("SELECT * FROM work_shifts WHERE closedAt IS NULL ORDER BY openedAt DESC LIMIT 1")
+  fun observeActive(): Flow<WorkShiftEntity?>
+
+  @Query("SELECT * FROM work_shifts WHERE closedAt IS NULL ORDER BY openedAt DESC LIMIT 1")
+  suspend fun getActive(): WorkShiftEntity?
+
+  @Query("SELECT * FROM work_shifts ORDER BY openedAt DESC")
+  fun observeAll(): Flow<List<WorkShiftEntity>>
+
+  @Query("SELECT * FROM work_shifts WHERE id = :id LIMIT 1")
+  suspend fun getById(id: Long): WorkShiftEntity?
+
+  @Insert
+  suspend fun insert(shift: WorkShiftEntity): Long
+
+  @Update
+  suspend fun update(shift: WorkShiftEntity)
+}
+
+@Dao
 interface ConsumedLicenseTokenDao {
   @Query("SELECT * FROM consumed_license_tokens")
   suspend fun getAll(): List<ConsumedLicenseTokenEntity>

@@ -26,8 +26,9 @@ import androidx.sqlite.db.SupportSQLiteDatabase
     InventoryAuditEntity::class,
     InventoryAuditItemEntity::class,
     ConsumedLicenseTokenEntity::class,
+  WorkShiftEntity::class,
   ],
-  version = 4,
+  version = 5,
   exportSchema = false,
 )
 @TypeConverters(Converters::class)
@@ -45,6 +46,7 @@ abstract class NexoDatabase : RoomDatabase() {
   abstract fun cashAuditDao(): CashAuditDao
   abstract fun inventoryAuditDao(): InventoryAuditDao
   abstract fun consumedLicenseTokenDao(): ConsumedLicenseTokenDao
+  abstract fun workShiftDao(): WorkShiftDao
 
   companion object {
     const val DB_NAME = "nexo_contable.db"
@@ -227,13 +229,40 @@ abstract class NexoDatabase : RoomDatabase() {
       }
     }
 
+    /** v4 -> v5: turnos de caja y association de operaciones al turno. */
+    val MIGRATION_4_5 = object : Migration(4, 5) {
+      override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+          """
+          CREATE TABLE IF NOT EXISTS work_shifts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+            openedAt INTEGER NOT NULL,
+            closedAt INTEGER,
+            username TEXT NOT NULL,
+            openingCashCents INTEGER NOT NULL,
+            notes TEXT NOT NULL,
+            expectedCashCents INTEGER,
+            countedCashCents INTEGER,
+            differenceCents INTEGER,
+            summaryJson TEXT NOT NULL,
+            denominationBreakdownJson TEXT NOT NULL
+          )
+          """.trimIndent()
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS index_work_shifts_openedAt ON work_shifts (openedAt)")
+        db.execSQL("ALTER TABLE sales ADD COLUMN shiftId INTEGER")
+        db.execSQL("ALTER TABLE expenses ADD COLUMN shiftId INTEGER")
+        db.execSQL("ALTER TABLE cash_movements ADD COLUMN shiftId INTEGER")
+      }
+    }
+
     fun build(context: Context): NexoDatabase {
       return Room.databaseBuilder(
         context.applicationContext,
         NexoDatabase::class.java,
         DB_NAME,
       )
-        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
         // Preserve user data across updates: never enable destructive fallback.
         .build()
     }

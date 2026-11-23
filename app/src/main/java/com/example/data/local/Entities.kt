@@ -145,6 +145,7 @@ data class SaleEntity(
   val notes: String = "",
   val performedBy: String,
   val timestamp: Long = System.currentTimeMillis(),
+  val shiftId: Long? = null,
 )
 
 @Entity(
@@ -228,6 +229,7 @@ data class ExpenseEntity(
   val performedBy: String,
   val expenseDate: Long,
   val createdAt: Long = System.currentTimeMillis(),
+  val shiftId: Long? = null,
 )
 
 @Entity(
@@ -245,6 +247,22 @@ data class CashMovementEntity(
   val referenceId: Long? = null,
   val performedBy: String,
   val timestamp: Long = System.currentTimeMillis(),
+  val shiftId: Long? = null,
+)
+
+@Entity(tableName = "work_shifts")
+data class WorkShiftEntity(
+  @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+  val openedAt: Long,
+  val closedAt: Long? = null,
+  val username: String,
+  val openingCashCents: Long = 0L,
+  val notes: String = "",
+  val expectedCashCents: Long? = null,
+  val countedCashCents: Long? = null,
+  val differenceCents: Long? = null,
+  val summaryJson: String = "{}",
+  val denominationBreakdownJson: String = "[]",
 )
 
 @Entity(tableName = "payment_accounts")

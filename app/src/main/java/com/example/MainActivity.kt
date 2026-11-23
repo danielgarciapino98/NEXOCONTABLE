@@ -332,10 +332,16 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
                 }
 
                 composable(NexoRoutes.FINANCE) {
+                  val activeShift by viewModel.activeShift.collectAsStateWithLifecycle()
+                  val workShifts by viewModel.workShifts.collectAsStateWithLifecycle()
                   FinanceScreen(
                     state = state,
                     purchaseCart = purchaseCart,
                     isBusy = isBusy,
+                    activeShift = activeShift,
+                    workShifts = workShifts,
+                    onOpenShift = viewModel::openShift,
+                    onCloseShift = viewModel::closeShift,
                     onAddToPurchaseCart = viewModel::addToPurchaseCart,
                     onRemoveFromPurchaseCart = viewModel::removeFromPurchaseCart,
                     onConfirmPurchase = viewModel::confirmPurchase,
