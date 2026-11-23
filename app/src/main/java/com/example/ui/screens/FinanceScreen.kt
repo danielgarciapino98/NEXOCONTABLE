@@ -478,23 +478,35 @@ private fun NewPurchaseDialog(
               singleLine = true,
               modifier = Modifier.weight(1.1f),
             )
-            IconButton(
-              onClick = {
-                val p = selectedProduct ?: return@IconButton
-                val q = Formatters.parseQuantity(qtyInput)
-                val c = Formatters.parseMoneyToCents(unitCostInput)
-                if (q == null || q <= 0.0 || c == null || c < 0L) {
-                  errorText = "Cantidad o costo inválido."
-                } else {
+          }
+
+          Button(
+            onClick = {
+              val p = selectedProduct
+              val q = Formatters.parseQuantity(qtyInput)
+              val c = Formatters.parseMoneyToCents(unitCostInput)
+              when {
+                p == null -> errorText = "Selecciona un producto."
+                q == null || q <= 0.0 || c == null || c < 0L -> errorText = "Cantidad o costo inválido."
+                else -> {
                   errorText = null
                   onAddLine(p, q, c)
                 }
-              },
-            ) {
-              Icon(Icons.Outlined.Add, contentDescription = "Añadir línea")
-            }
+              }
+            },
+            modifier = Modifier.fillMaxWidth().testTag("purchase_add_line_button"),
+          ) {
+            Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("Agregar línea")
           }
         }
+
+        Text(
+          text = "Líneas en esta entrada: ${cart.size}",
+          style = MaterialTheme.typography.bodySmall,
+          color = if (cart.isEmpty()) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+        )
 
         OutlinedButton(
           onClick = { showCreateProduct = true },
@@ -569,7 +581,7 @@ private fun NewPurchaseDialog(
         onClick = {
           when {
             supplier.isBlank() -> errorText = "Indica el proveedor."
-            cart.isEmpty() -> errorText = "Agrega al menos un producto."
+            cart.isEmpty() -> errorText = "Agrega al menos una línea con el botón 'Agregar línea'."
             else -> onConfirm(supplier, purchaseDate, selectedMethod, notes)
           }
         },

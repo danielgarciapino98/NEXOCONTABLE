@@ -59,6 +59,7 @@ import com.example.data.local.SaleWithItems
 import com.example.ui.NexoAppState
 import com.example.ui.SaleCartEntry
 import com.example.ui.components.BarcodeScannerDialog
+import com.example.ui.components.ClearTextButton
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.ProductThumbnail
 import com.example.ui.components.StatusPill
@@ -149,11 +150,14 @@ fun SalesScreen(
               placeholder = { Text("Buscar producto por nombre o código...") },
               leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
               trailingIcon = {
-                IconButton(
-                  onClick = { showPosScanner = true },
-                  modifier = Modifier.testTag("pos_scan_barcode_button"),
-                ) {
-                  Icon(Icons.Outlined.QrCodeScanner, contentDescription = "Escanear código de barras")
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                  ClearTextButton(value = productSearch, onClear = { productSearch = "" })
+                  IconButton(
+                    onClick = { showPosScanner = true },
+                    modifier = Modifier.testTag("pos_scan_barcode_button"),
+                  ) {
+                    Icon(Icons.Outlined.QrCodeScanner, contentDescription = "Escanear código de barras")
+                  }
                 }
               },
               singleLine = true,

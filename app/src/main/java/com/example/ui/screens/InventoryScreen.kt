@@ -43,6 +43,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
@@ -54,6 +56,7 @@ import com.example.data.local.MovementType
 import com.example.data.local.ProductEntity
 import com.example.ui.NexoAppState
 import com.example.ui.components.BarcodeScannerDialog
+import com.example.ui.components.ClearTextButton
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.ProductThumbnail
 import com.example.ui.components.StatusPill
@@ -104,6 +107,8 @@ fun InventoryScreen(
 
   var selectedTab by remember { mutableIntStateOf(0) }
   var searchQuery by remember { mutableStateOf("") }
+  val searchFocusRequester = remember { FocusRequester() }
+  LaunchedEffect(Unit) { runCatching { searchFocusRequester.requestFocus() } }
   var selectedCategory by remember { mutableStateOf("Todas") }
   var lowStockOnly by remember(initialLowStockOnly) { mutableStateOf(initialLowStockOnly) }
 
@@ -238,15 +243,18 @@ fun InventoryScreen(
               placeholder = { Text("Buscar por código, nombre o categoría...") },
               leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
               trailingIcon = {
-                IconButton(
-                  onClick = { showSearchScanner = true },
-                  modifier = Modifier.testTag("inventory_scan_search_button"),
-                ) {
-                  Icon(Icons.Outlined.QrCodeScanner, contentDescription = "Escanear código")
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                  ClearTextButton(value = searchQuery, onClear = { searchQuery = "" })
+                  IconButton(
+                    onClick = { showSearchScanner = true },
+                    modifier = Modifier.testTag("inventory_scan_search_button"),
+                  ) {
+                    Icon(Icons.Outlined.QrCodeScanner, contentDescription = "Escanear código")
+                  }
                 }
               },
               singleLine = true,
-              modifier = Modifier.fillMaxWidth().testTag("product_search_input"),
+              modifier = Modifier.fillMaxWidth().focusRequester(searchFocusRequester).testTag("product_search_input"),
             )
           }
 

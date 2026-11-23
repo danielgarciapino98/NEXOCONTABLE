@@ -489,6 +489,7 @@ fun BarcodeScannerDialog(
           value = manualCode,
           onValueChange = { manualCode = it },
           label = { Text("O ingresa el código manualmente") },
+          trailingIcon = { ClearTextButton(value = manualCode, onClear = { manualCode = "" }) },
           singleLine = true,
           modifier = Modifier.fillMaxWidth().testTag("scanner_manual_code_input"),
         )

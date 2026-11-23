@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.VerifiedUser
@@ -26,6 +27,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -569,4 +571,21 @@ fun AdminAuthDialog(
       }
     },
   )
+}
+
+/** Botón X para limpiar campos de texto y barras de búsqueda. */
+@Composable
+fun ClearTextButton(
+  value: String,
+  onClear: () -> Unit,
+) {
+  if (value.isNotEmpty()) {
+    IconButton(onClick = onClear, modifier = Modifier.size(32.dp)) {
+      Icon(
+        imageVector = Icons.Outlined.Close,
+        contentDescription = "Limpiar",
+        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
+    }
+  }
 }
