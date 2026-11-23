@@ -155,6 +155,8 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
   val lastCompletedSale by viewModel.lastCompletedSale.collectAsStateWithLifecycle()
   val pendingBackupPreview by viewModel.pendingBackupPreview.collectAsStateWithLifecycle()
   val licenseReserve by viewModel.licenseReserve.collectAsStateWithLifecycle()
+  val activeShift by viewModel.activeShift.collectAsStateWithLifecycle()
+  val workShifts by viewModel.workShifts.collectAsStateWithLifecycle()
 
   val snackbarHostState = remember { SnackbarHostState() }
   var readOnlyBypassExpiredGate by remember { mutableStateOf(false) }
@@ -308,6 +310,10 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
                   DashboardScreen(
                     state = state,
                     period = period,
+                    activeShift = activeShift,
+                    workShifts = workShifts,
+                    onOpenShift = viewModel::openShift,
+                    onCloseShift = viewModel::closeShift,
                     onSelectPeriod = viewModel::setDashboardPeriod,
                     onNavigateToLowStock = {
                       inventoryLowStockFilter = true
@@ -369,16 +375,10 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
                 }
 
                 composable(NexoRoutes.FINANCE) {
-                  val activeShift by viewModel.activeShift.collectAsStateWithLifecycle()
-                  val workShifts by viewModel.workShifts.collectAsStateWithLifecycle()
                   FinanceScreen(
                     state = state,
                     purchaseCart = purchaseCart,
                     isBusy = isBusy,
-                    activeShift = activeShift,
-                    workShifts = workShifts,
-                    onOpenShift = viewModel::openShift,
-                    onCloseShift = viewModel::closeShift,
                     onAddToPurchaseCart = viewModel::addToPurchaseCart,
                     onRemoveFromPurchaseCart = viewModel::removeFromPurchaseCart,
                     onConfirmPurchase = viewModel::confirmPurchase,

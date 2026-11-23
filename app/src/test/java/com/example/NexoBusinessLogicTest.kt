@@ -181,6 +181,7 @@ class NexoBusinessLogicTest {
       currencySymbol = "CUP ",
       initialCashCents = 500_000L,
     ).getOrThrow()
+    repository.openShift(0L, "test", "admin").getOrThrow()
 
     assertEquals("CUP 1,250.50", Formatters.formatMoney(125_050L, "CUP "))
     // Initial cash > 0 creates OPENING movement
@@ -245,6 +246,7 @@ class NexoBusinessLogicTest {
       currencySymbol = "$",
       initialCashCents = 100_000L, // $1,000.00
     ).getOrThrow()
+    repository.openShift(0L, "test", "admin").getOrThrow()
 
     val product = repository.saveProduct(
       existingId = null,
@@ -392,6 +394,7 @@ class NexoBusinessLogicTest {
       currencySymbol = "CUP ",
       initialCashCents = 100_000L, // CUP 1000
     ).getOrThrow()
+    repository.openShift(0L, "test", "admin").getOrThrow()
 
     val qrFile = createSampleJpgFile("tm_qr.jpg")
     val savedQrPath = imageStore.saveOriginalQrImageFromUri(Uri.fromFile(qrFile)).getOrThrow()

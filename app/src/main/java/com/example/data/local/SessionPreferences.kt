@@ -16,6 +16,7 @@ class SessionPreferences(private val context: Context) {
   private val keyLoggedInUser = stringPreferencesKey("logged_in_username")
   private val keyInstallationId = stringPreferencesKey("installation_id")
   private val keyMaxObservedTimeMs = longPreferencesKey("max_observed_time_ms")
+  private val keyPrinterMac = stringPreferencesKey("ticket_printer_mac")
 
   val loggedInUsername: Flow<String?> = context.nexoDataStore.data.map { prefs ->
     prefs[keyLoggedInUser]?.takeIf { it.isNotBlank() }
@@ -26,6 +27,20 @@ class SessionPreferences(private val context: Context) {
   }
 
   suspend fun getMaxObservedTimestamp(): Long = maxObservedTimeMs.first()
+
+  val ticketPrinterMac: Flow<String?> = context.nexoDataStore.data.map { prefs ->
+    prefs[keyPrinterMac]?.takeIf { it.isNotBlank() }
+  }
+
+  suspend fun setTicketPrinterMac(mac: String?) {
+    context.nexoDataStore.edit { prefs ->
+      if (mac.isNullOrBlank()) {
+        prefs.remove(keyPrinterMac)
+      } else {
+        prefs[keyPrinterMac] = mac
+      }
+    }
+  }
 
   suspend fun setLoggedInUser(username: String?) {
     context.nexoDataStore.edit { prefs ->

@@ -14,6 +14,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
@@ -23,6 +26,8 @@ import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.PointOfSale
 import androidx.compose.material.icons.outlined.ShoppingBag
 import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
@@ -30,21 +35,34 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.core.DashboardPeriod
 import com.example.core.Formatters
 import com.example.core.LicenseStatus
+import com.example.data.local.CashMovementType
+import com.example.data.local.PaymentMethod
+import com.example.data.local.WorkShiftEntity
+import org.json.JSONArray
+import org.json.JSONObject
 import com.example.ui.AuthGateState
 import com.example.ui.NexoAppState
 import com.example.ui.components.BarChartDatum
@@ -70,6 +88,10 @@ private data class RecentOperationItem(
 fun DashboardScreen(
   state: NexoAppState,
   period: DashboardPeriod,
+  activeShift: WorkShiftEntity?,
+  workShifts: List<WorkShiftEntity>,
+  onOpenShift: (openingCashCents: Long, notes: String, onDone: () -> Unit) -> Unit,
+  onCloseShift: (shiftId: Long, countedCashCents: Long, breakdownJson: String, notes: String, onDone: () -> Unit) -> Unit,
   onSelectPeriod: (DashboardPeriod) -> Unit,
   onNavigateToLowStock: () -> Unit,
   onNavigateToReports: () -> Unit,
@@ -81,6 +103,8 @@ fun DashboardScreen(
   val sym = config.currencySymbol
   val df = config.dateFormatPattern
   val activeUser = (state.authState as? AuthGateState.Authenticated)?.username ?: config.ownerName
+  var showOpenShift by remember { mutableStateOf(false) }
+  var showCloseShift by remember { mutableStateOf(false) }
 
   val (fromMs, toMs) = remember(period) { Formatters.rangeForPeriod(period) }
 
@@ -181,6 +205,55 @@ fun DashboardScreen(
     contentPadding = PaddingValues(16.dp),
     verticalArrangement = Arrangement.spacedBy(14.dp),
   ) {
+    item {
+      Card(
+        shape = MaterialTheme.shapes.medium,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)),
+      ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Text("Turno de trabajo", style = MaterialTheme.typography.titleMedium)
+            StatusPill(
+              text = if (activeShift != null) "Abierto" else "Cerrado",
+              color = if (activeShift != null) nexo.profit else MaterialTheme.colorScheme.onSurfaceVariant,
+              containerColor = if (activeShift != null) nexo.profitContainer else MaterialTheme.colorScheme.surface,
+            )
+          }
+          if (activeShift != null) {
+            Text(
+              text = "Turno #${activeShift.id} • ${Formatters.formatDateTime(activeShift.openedAt, df)}",
+              style = MaterialTheme.typography.bodySmall,
+            )
+            Text(
+              text = "Efectivo inicial: ${Formatters.formatMoney(activeShift.openingCashCents, sym)}",
+              style = MaterialTheme.typography.bodySmall,
+            )
+            if (state.licenseStatus.canWrite) {
+              Button(
+                onClick = { showCloseShift = true },
+                modifier = Modifier.fillMaxWidth().height(46.dp).testTag("dashboard_close_shift_button"),
+              ) { Text("Cerrar turno") }
+            }
+          } else {
+            Text(
+              text = "Abre un turno para poder registrar ventas, gastos y entradas.",
+              style = MaterialTheme.typography.bodySmall,
+            )
+            if (state.licenseStatus.canWrite) {
+              Button(
+                onClick = { showOpenShift = true },
+                modifier = Modifier.fillMaxWidth().height(46.dp).testTag("dashboard_open_shift_button"),
+              ) { Text("Abrir turno") }
+            }
+          }
+        }
+      }
+    }
+
     // Top Brand + Business Header
     item {
       Surface(
@@ -514,5 +587,128 @@ fun DashboardScreen(
         modifier = Modifier.padding(top = 6.dp, bottom = 12.dp),
       )
     }
+  }
+
+  if (showOpenShift) {
+    var cashInput by remember { mutableStateOf("0") }
+    var notesInput by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    AlertDialog(
+      onDismissRequest = { showOpenShift = false },
+      title = { Text("Abrir turno") },
+      text = {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          OutlinedTextField(
+            value = cashInput,
+            onValueChange = { cashInput = it; error = null },
+            label = { Text("Efectivo inicial (opcional)") },
+            prefix = { Text(sym) },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+          )
+          OutlinedTextField(
+            value = notesInput,
+            onValueChange = { notesInput = it },
+            label = { Text("Observaciones (opcional)") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+          )
+          if (error != null) Text(error!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+        }
+      },
+      confirmButton = {
+        Button(onClick = {
+          val amount = Formatters.parseMoneyToCents(cashInput)
+          if (amount == null || amount < 0L) error = "Monto inválido."
+          else onOpenShift(amount, notesInput) { showOpenShift = false }
+        }) { Text("Abrir turno") }
+      },
+      dismissButton = { TextButton(onClick = { showOpenShift = false }) { Text("Cancelar") } },
+    )
+  }
+
+  if (showCloseShift && activeShift != null) {
+    val shift = activeShift
+    val shiftSales = state.sales.filter { it.sale.shiftId == shift.id }
+    val shiftExpenses = state.expenses.filter { it.shiftId == shift.id }
+    val shiftCash = state.cashMovements.filter { it.shiftId == shift.id }
+    val salesCash = shiftSales.filter { it.sale.paymentMethod == PaymentMethod.CASH.label }.sumOf { it.sale.totalCents }
+    val salesTransfer = shiftSales.filter { it.sale.paymentMethod == PaymentMethod.TRANSFER.label }.sumOf { it.sale.totalCents }
+    val expensesCash = shiftExpenses.filter { it.paymentMethod == PaymentMethod.CASH.label }.sumOf { it.amountCents }
+    val manualIn = shiftCash.filter { it.type == CashMovementType.MANUAL_IN && it.paymentChannel == PaymentMethod.CASH.label }.sumOf { it.amountCents }
+    val manualOut = shiftCash.filter { it.type == CashMovementType.MANUAL_OUT && it.paymentChannel == PaymentMethod.CASH.label }.sumOf { it.amountCents }
+    val expected = shift.openingCashCents + salesCash + manualIn - expensesCash - manualOut
+    val denoms = state.cashDenominations.filter { it.currencyCode.equals(config.currencyCode, ignoreCase = true) }.ifEmpty { state.cashDenominations }
+    val counts = remember { mutableStateMapOf<Long, Int>() }
+    val counted = denoms.sumOf { it.valueCents * (counts[it.id] ?: 0).toLong() }
+    val diff = counted - expected
+    var closeNotes by remember { mutableStateOf("") }
+
+    AlertDialog(
+      onDismissRequest = { showCloseShift = false },
+      title = { Text("Cerrar turno #${shift.id}") },
+      text = {
+        Column(
+          modifier = Modifier.verticalScroll(rememberScrollState()),
+          verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          Text("Ventas efectivo: ${Formatters.formatMoney(salesCash, sym)}", style = MaterialTheme.typography.bodySmall)
+          Text("Ventas transferencia: ${Formatters.formatMoney(salesTransfer, sym)}", style = MaterialTheme.typography.bodySmall)
+          Text("Gastos efectivo: ${Formatters.formatMoney(expensesCash, sym)}", style = MaterialTheme.typography.bodySmall)
+          Text("Entradas: ${Formatters.formatMoney(manualIn, sym)} • Salidas: ${Formatters.formatMoney(manualOut, sym)}", style = MaterialTheme.typography.bodySmall)
+          Text("Efectivo esperado: ${Formatters.formatMoney(expected, sym)}", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
+          HorizontalDivider()
+          Text("Conteo por denominaciones", style = MaterialTheme.typography.titleSmall)
+          denoms.forEach { d ->
+            val q = counts[d.id] ?: 0
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+              Text(d.label, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+              IconButton(onClick = { counts[d.id] = (q - 1).coerceAtLeast(0) }, modifier = Modifier.height(32.dp)) {
+                Text("-")
+              }
+              Text("$q", style = MaterialTheme.typography.bodySmall)
+              IconButton(onClick = { counts[d.id] = q + 1 }, modifier = Modifier.height(32.dp)) {
+                Text("+")
+              }
+            }
+          }
+          HorizontalDivider()
+          Text("Total contado: ${Formatters.formatMoney(counted, sym)}", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
+          Text(
+            text = if (diff == 0L) "Cuadrado" else if (diff > 0L) "Sobrante ${Formatters.formatMoney(diff, sym)}" else "Faltante ${Formatters.formatMoney(diff, sym)}",
+            color = if (diff < 0L) nexo.loss else nexo.profit,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Bold,
+          )
+          OutlinedTextField(
+            value = closeNotes,
+            onValueChange = { closeNotes = it },
+            label = { Text("Observaciones del cierre (opcional)") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+          )
+        }
+      },
+      confirmButton = {
+        Button(onClick = {
+          val breakdown = JSONArray().apply {
+            denoms.forEach { d ->
+              val q = counts[d.id] ?: 0
+              if (q > 0) put(JSONObject().apply {
+                put("label", d.label)
+                put("valueCents", d.valueCents)
+                put("qty", q)
+              })
+            }
+          }.toString()
+          onCloseShift(shift.id, counted, breakdown, closeNotes) {
+            showCloseShift = false
+            counts.clear()
+          }
+        }) { Text("Confirmar cierre") }
+      },
+      dismissButton = { TextButton(onClick = { showCloseShift = false }) { Text("Cancelar") } },
+    )
   }
 }

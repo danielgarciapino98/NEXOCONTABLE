@@ -37,6 +37,7 @@ import com.example.data.local.UserAccountEntity
 import com.example.data.local.WorkShiftEntity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.util.UUID
@@ -159,6 +160,12 @@ class NexoRepository(
 
   private suspend fun currentShiftId(): Long? = workShiftDao.getActive()?.id
 
+  private suspend fun ensureShiftOpen() {
+    if (workShiftDao.getActive() == null) {
+      throw BusinessRuleException("Abre un turno en Inicio antes de registrar operaciones.")
+    }
+  }
+
   suspend fun openShift(openingCashCents: Long, notes: String, username: String): Result<Long> = runCatching {
     ensureWriteLicenseAllowed()
     if (openingCashCents < 0L) throw BusinessRuleException("El efectivo inicial no puede ser negativo.")
@@ -258,6 +265,10 @@ class NexoRepository(
   }
 
   suspend fun getBusinessConfig(): BusinessConfigEntity? = configDao.getConfig()
+
+  suspend fun getTicketPrinterMac(): String? = sessionPreferences.ticketPrinterMac.first()
+
+  suspend fun setTicketPrinterMac(mac: String?) = sessionPreferences.setTicketPrinterMac(mac)
 
   suspend fun hasAnyMovements(): Boolean {
     return saleDao.getAllSales().isNotEmpty() ||
@@ -648,6 +659,7 @@ class NexoRepository(
     timestamp: Long? = null,
   ): Result<Unit> = runCatching {
     ensureWriteLicenseAllowed()
+    ensureShiftOpen()
     if (quantity <= 0.0 && type != MovementType.ADJUSTMENT) {
       throw BusinessRuleException("La cantidad debe ser mayor a cero.")
     }
@@ -724,6 +736,7 @@ class NexoRepository(
     clientOperationId: String = UUID.randomUUID().toString(),
   ): Result<SaleWithItems> = runCatching {
     ensureWriteLicenseAllowed()
+    ensureShiftOpen()
     if (lines.isEmpty()) throw BusinessRuleException("Agrega al menos un producto a la venta.")
     if (discountCents < 0L) throw BusinessRuleException("El descuento no puede ser negativo.")
 
@@ -863,6 +876,7 @@ class NexoRepository(
     clientOperationId: String = UUID.randomUUID().toString(),
   ): Result<Long> = runCatching {
     ensureWriteLicenseAllowed()
+    ensureShiftOpen()
     if (paymentMethod != PaymentMethod.CASH && paymentMethod != PaymentMethod.TRANSFER) {
       throw BusinessRuleException("Las entradas de inventario solo permiten Efectivo o Transferencia.")
     }
@@ -983,6 +997,7 @@ class NexoRepository(
 
   suspend fun markPurchaseAsPaid(purchaseId: Long, paymentMethod: PaymentMethod, performedBy: String): Result<Unit> = runCatching {
     ensureWriteLicenseAllowed()
+    ensureShiftOpen()
     if (paymentMethod != PaymentMethod.CASH && paymentMethod != PaymentMethod.TRANSFER) {
       throw BusinessRuleException("Las entradas solo permiten Efectivo o Transferencia.")
     }
@@ -1021,6 +1036,7 @@ class NexoRepository(
     clientOperationId: String = UUID.randomUUID().toString(),
   ): Result<Long> = runCatching {
     ensureWriteLicenseAllowed()
+    ensureShiftOpen()
     if (paymentMethod != PaymentMethod.CASH && paymentMethod != PaymentMethod.TRANSFER) {
       throw BusinessRuleException("Los gastos solo pueden pagarse en efectivo o transferencia.")
     }
@@ -1074,6 +1090,7 @@ class NexoRepository(
     paymentMethod: PaymentMethod = PaymentMethod.CASH,
   ): Result<Unit> = runCatching {
     ensureWriteLicenseAllowed()
+    ensureShiftOpen()
     if (paymentMethod == PaymentMethod.CREDIT) {
       throw BusinessRuleException("Selecciona Efectivo, Transfermóvil, Transferencia o Tarjeta.")
     }

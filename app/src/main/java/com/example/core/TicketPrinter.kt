@@ -1,0 +1,82 @@
+package com.example.core
+
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothSocket
+import com.example.data.local.BusinessConfigEntity
+import com.example.data.local.SaleWithItems
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.OutputStream
+import java.util.UUID
+
+/** Impresión ESC/POS sobre impresora Bluetooth SPP clásica (Mr Boss). */
+class TicketPrinter(private val macAddress: String?) {
+
+  companion object {
+    private val SPP_UUID: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
+  }
+
+  suspend fun printTest(config: BusinessConfigEntity): Result<Unit> = withContext(Dispatchers.IO) {
+    runCatching {
+      val lines = listOf(
+        config.businessName,
+        "Prueba de impresion",
+        "Nexo Contable",
+        "------------------------",
+      )
+      send(lines)
+    }
+  }
+
+  suspend fun printSale(sale: SaleWithItems, config: BusinessConfigEntity): Result<Unit> = withContext(Dispatchers.IO) {
+    runCatching {
+      val s = sale.sale
+      val sym = s.currencySymbol.ifBlank { config.currencySymbol }
+      val lines = mutableListOf<String>()
+      lines += config.businessName
+      lines += "Comprobante ${s.receiptNumber}"
+      lines += Formatters.formatDateTime(s.timestamp, config.dateFormatPattern)
+      lines += "--------------------------------"
+      sale.items.forEach { item ->
+        lines += "${item.productCodeSnapshot} ${item.productNameSnapshot.take(18)}"
+        lines += "  ${Formatters.formatQuantity(item.quantity)} x ${Formatters.formatMoney(item.unitPriceCents, sym)} = ${Formatters.formatMoney(item.lineTotalCents, sym)}"
+      }
+      lines += "--------------------------------"
+      lines += "Subtotal: ${Formatters.formatMoney(s.subtotalCents, sym)}"
+      if (s.discountCents > 0L) lines += "Descuento: -${Formatters.formatMoney(s.discountCents, sym)}"
+      lines += "TOTAL: ${Formatters.formatMoney(s.totalCents, sym)}"
+      lines += "Recibido: ${Formatters.formatMoney(s.amountPaidCents, sym)}"
+      lines += "Cambio: ${Formatters.formatMoney(s.changeCents, sym)}"
+      lines += config.reportFooterNote
+      lines += " "
+      send(lines)
+    }
+  }
+
+  private fun send(lines: List<String>) {
+    val address = macAddress?.takeIf { it.isNotBlank() }
+      ?: throw IllegalStateException("Configura una impresora en Ajustes.")
+    val adapter = BluetoothAdapter.getDefaultAdapter()
+      ?: throw IllegalStateException("Este dispositivo no tiene Bluetooth.")
+    val device: BluetoothDevice = adapter.getRemoteDevice(address)
+    val socket: BluetoothSocket = device.createRfcommSocketToServiceRecord(SPP_UUID)
+    try {
+      adapter.cancelDiscovery()
+      socket.connect()
+      val out: OutputStream = socket.outputStream
+      out.write(byteArrayOf(0x1B, 0x40)) // init
+      out.write(byteArrayOf(0x1B, 0x74, 0x00)) // charset
+      out.write(byteArrayOf(0x1B, 0x61, 0x01)) // centered
+      lines.forEach { line ->
+        out.write(line.toByteArray(Charsets.UTF_8))
+        out.write(0x0A)
+      }
+      out.write(byteArrayOf(0x0A, 0x0A))
+      out.write(byteArrayOf(0x1D, 0x56, 0x42, 0x00)) // partial cut
+      out.flush()
+    } finally {
+      runCatching { socket.close() }
+    }
+  }
+}

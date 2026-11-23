@@ -11,6 +11,7 @@ import com.example.core.Formatters
 import com.example.core.LicenseCodeVault
 import com.example.core.LicenseReserveState
 import com.example.core.LicenseStatus
+import com.example.core.TicketPrinter
 import com.example.core.LocalImageStore
 import com.example.data.backup.BackupManager
 import com.example.data.backup.BackupPreview
@@ -866,6 +867,44 @@ class NexoViewModel(
       } finally {
         _isBusy.value = false
       }
+    }
+  }
+
+  fun printTicket(sale: SaleWithItems) {
+    val config = appState.value.config ?: return
+    viewModelScope.launch {
+      _isBusy.value = true
+      try {
+        val mac = repository.getTicketPrinterMac()
+        TicketPrinter(mac).printSale(sale, config)
+          .onSuccess { notify("Ticket enviado a la impresora") }
+          .onFailure { notify("No se pudo imprimir: ${it.message}") }
+      } finally {
+        _isBusy.value = false
+      }
+    }
+  }
+
+  fun printTestTicket() {
+    val config = appState.value.config ?: return
+    viewModelScope.launch {
+      _isBusy.value = true
+      try {
+        val mac = repository.getTicketPrinterMac()
+        TicketPrinter(mac).printTest(config)
+          .onSuccess { notify("Ticket de prueba enviado") }
+          .onFailure { notify("No se pudo imprimir: ${it.message}") }
+      } finally {
+        _isBusy.value = false
+      }
+    }
+  }
+
+  fun setTicketPrinterMac(mac: String?, onDone: () -> Unit) {
+    viewModelScope.launch {
+      repository.setTicketPrinterMac(mac)
+      notify(if (mac.isNullOrBlank()) "Impresora desvinculada" else "Impresora guardada")
+      onDone()
     }
   }
 
