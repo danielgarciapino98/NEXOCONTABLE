@@ -250,7 +250,7 @@ data class CashMovementEntity(
   val shiftId: Long? = null,
 )
 
-@Entity(tableName = "work_shifts")
+@Entity(tableName = "work_shifts", indices = [Index(value = ["openedAt"])])
 data class WorkShiftEntity(
   @PrimaryKey(autoGenerate = true) val id: Long = 0L,
   val openedAt: Long,
