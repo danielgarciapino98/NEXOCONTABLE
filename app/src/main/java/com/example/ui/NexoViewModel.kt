@@ -153,6 +153,12 @@ class NexoViewModel(
     }
   }
 
+  val ticketPrinterMac: StateFlow<String?> = repository.ticketPrinterMacFlow.stateIn(
+    scope = viewModelScope,
+    started = SharingStarted.WhileSubscribed(5000),
+    initialValue = null,
+  )
+
   val activeShift: StateFlow<WorkShiftEntity?> = repository.activeShiftFlow.stateIn(
     scope = viewModelScope,
     started = SharingStarted.WhileSubscribed(5000),

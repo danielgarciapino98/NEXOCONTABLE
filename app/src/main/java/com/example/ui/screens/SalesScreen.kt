@@ -91,6 +91,7 @@ fun SalesScreen(
   onDismissReceipt: () -> Unit,
   onShareReceiptPdf: (SaleWithItems) -> Unit,
   onPrintReceiptPdf: (Context, SaleWithItems) -> Unit,
+  onPrintTicket: (SaleWithItems) -> Unit,
   onBarcodeNotFoundCreateProduct: (String) -> Unit = {},
   onMessage: (String) -> Unit = {},
 ) {
@@ -481,6 +482,7 @@ fun SalesScreen(
       onDismiss = onDismissReceipt,
       onSharePdf = { onShareReceiptPdf(sale) },
       onPrintPdf = { onPrintReceiptPdf(context, sale) },
+      onPrintTicket = { onPrintTicket(sale) },
     )
   }
 

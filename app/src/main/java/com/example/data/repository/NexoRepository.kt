@@ -266,6 +266,8 @@ class NexoRepository(
 
   suspend fun getBusinessConfig(): BusinessConfigEntity? = configDao.getConfig()
 
+  val ticketPrinterMacFlow: Flow<String?> = sessionPreferences.ticketPrinterMac
+
   suspend fun getTicketPrinterMac(): String? = sessionPreferences.ticketPrinterMac.first()
 
   suspend fun setTicketPrinterMac(mac: String?) = sessionPreferences.setTicketPrinterMac(mac)

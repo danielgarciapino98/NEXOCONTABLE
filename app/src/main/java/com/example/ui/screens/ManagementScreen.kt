@@ -1,6 +1,10 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.bluetooth.BluetoothAdapter
 import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -61,7 +65,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -95,6 +101,9 @@ fun ManagementScreen(
   reserve: LicenseReserveState,
   onRequestLicenseCode: ((Int) -> Unit) -> Unit,
   onActivateLicenseCode: (Int, String, () -> Unit) -> Unit,
+  printerMac: String?,
+  onSelectPrinter: (String?, () -> Unit) -> Unit,
+  onPrintTestTicket: () -> Unit,
   onSaveSettings: (
     businessName: String,
     ownerName: String,
@@ -156,6 +165,9 @@ fun ManagementScreen(
         state = state,
         isBusy = isBusy,
         onOpenLicenseTab = { selectedTab = 1 },
+        printerMac = printerMac,
+        onSelectPrinter = onSelectPrinter,
+        onPrintTestTicket = onPrintTestTicket,
         onSaveSettings = onSaveSettings,
         onChangePassword = onChangePassword,
         onLogout = onLogout,
@@ -555,12 +567,29 @@ private fun SettingsTab(
   state: NexoAppState,
   isBusy: Boolean,
   onOpenLicenseTab: () -> Unit,
+  printerMac: String?,
+  onSelectPrinter: (String?, () -> Unit) -> Unit,
+  onPrintTestTicket: () -> Unit,
   onSaveSettings: (String, String, String, String, String, String, String, String) -> Unit,
   onChangePassword: (String, String, () -> Unit) -> Unit,
   onLogout: () -> Unit,
 ) {
   val nexo = LocalNexoColors.current
   val config = state.config ?: return
+  val context = LocalContext.current
+  val btPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+
+  fun bondedPrinters(): List<Pair<String, String>> {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+      ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
+    ) {
+      btPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
+      return emptyList()
+    }
+    return runCatching {
+      BluetoothAdapter.getDefaultAdapter()?.bondedDevices?.map { it.address to (it.name ?: it.address) } ?: emptyList()
+    }.getOrDefault(emptyList())
+  }
 
   var businessName by remember(config.businessName) { mutableStateOf(config.businessName) }
   var ownerName by remember(config.ownerName) { mutableStateOf(config.ownerName) }
@@ -784,6 +813,45 @@ private fun SettingsTab(
             Icon(Icons.AutoMirrored.Outlined.Logout, contentDescription = null, tint = nexo.loss)
             Spacer(Modifier.width(8.dp))
             Text("Cerrar sesión", color = nexo.loss)
+          }
+        }
+      }
+    }
+
+    item {
+      Card(
+        shape = MaterialTheme.shapes.medium,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, nexo.cardBorder),
+      ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          Text("Impresora de ticket", style = MaterialTheme.typography.titleMedium)
+          Text(
+            text = if (printerMac.isNullOrBlank()) "No hay impresora seleccionada." else "Impresora: $printerMac",
+            style = MaterialTheme.typography.bodySmall,
+          )
+          val printers = bondedPrinters()
+          if (printers.isEmpty()) {
+            Text(
+              text = "No hay dispositivos vinculados. Empareja la Mr Boss desde Ajustes > Bluetooth de Android.",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          } else {
+            printers.forEach { (mac, name) ->
+              OutlinedButton(
+                onClick = { onSelectPrinter(mac) {} },
+                modifier = Modifier.fillMaxWidth(),
+              ) {
+                Text(if (mac == printerMac) "$name (seleccionada)" else name)
+              }
+            }
+          }
+          OutlinedButton(onClick = { onSelectPrinter(null) {} }, modifier = Modifier.fillMaxWidth()) {
+            Text("Desvincular impresora")
+          }
+          Button(onClick = onPrintTestTicket, modifier = Modifier.fillMaxWidth(), enabled = !isBusy) {
+            Text("Imprimir ticket de prueba")
           }
         }
       }

@@ -157,6 +157,7 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
   val licenseReserve by viewModel.licenseReserve.collectAsStateWithLifecycle()
   val activeShift by viewModel.activeShift.collectAsStateWithLifecycle()
   val workShifts by viewModel.workShifts.collectAsStateWithLifecycle()
+  val printerMac by viewModel.ticketPrinterMac.collectAsStateWithLifecycle()
 
   val snackbarHostState = remember { SnackbarHostState() }
   var readOnlyBypassExpiredGate by remember { mutableStateOf(false) }
@@ -349,6 +350,7 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
                     onDismissReceipt = viewModel::dismissReceiptDialog,
                     onShareReceiptPdf = viewModel::shareReceiptPdf,
                     onPrintReceiptPdf = viewModel::printReceiptPdf,
+                    onPrintTicket = viewModel::printTicket,
                     onBarcodeNotFoundCreateProduct = { code ->
                       externalNewProductCode = code
                       inventoryLowStockFilter = false
@@ -420,6 +422,9 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
                     reserve = licenseReserve,
                           onRequestLicenseCode = viewModel::requestLicenseCode,
                     onActivateLicenseCode = viewModel::activateLicenseCode,
+                    printerMac = printerMac,
+                    onSelectPrinter = viewModel::setTicketPrinterMac,
+                    onPrintTestTicket = viewModel::printTestTicket,
                     onSaveSettings = viewModel::updateBusinessSettings,
                     onChangePassword = viewModel::changePassword,
                     onVerifyAdminPassword = viewModel::verifyAdminPassword,

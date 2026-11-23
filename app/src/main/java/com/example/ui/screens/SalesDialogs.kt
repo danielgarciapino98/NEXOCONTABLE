@@ -531,6 +531,7 @@ fun SaleReceiptDialog(
   onDismiss: () -> Unit,
   onSharePdf: () -> Unit,
   onPrintPdf: () -> Unit,
+  onPrintTicket: () -> Unit,
 ) {
   val nexo = LocalNexoColors.current
   val s = saleWithItems.sale
@@ -614,10 +615,18 @@ fun SaleReceiptDialog(
             onClick = onPrintPdf,
             modifier = Modifier.weight(1f),
           ) {
-            Icon(Icons.Outlined.Print, contentDescription = null, modifier = Modifier.size(16.dp))
+            Icon(Icons.Outlined.Print, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(4.dp))
-            Text("Imprimir")
+            Text("PDF")
           }
+        }
+        OutlinedButton(
+          onClick = onPrintTicket,
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Icon(Icons.Outlined.Print, contentDescription = null, modifier = Modifier.size(18.dp))
+          Spacer(Modifier.width(6.dp))
+          Text("Imprimir ticket (Bluetooth)")
         }
       }
     },
