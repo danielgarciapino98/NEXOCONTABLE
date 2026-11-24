@@ -377,6 +377,7 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
                     onSaveProductImageFile = viewModel::saveProductImageFromFile,
                     onSaveProduct = viewModel::saveProduct,
                     onRecordMovement = viewModel::recordInventoryMovement,
+                    onAdjustStock = viewModel::adjustStock,
                     onVerifyAdminPassword = viewModel::verifyAdminPassword,
                   )
                 }

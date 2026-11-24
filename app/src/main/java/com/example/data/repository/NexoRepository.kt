@@ -211,6 +211,7 @@ class NexoRepository(
     val sales = saleDao.getAllSales().filter { it.shiftId == shiftId }
     val expenses = expenseDao.getAll().filter { it.shiftId == shiftId }
     val cash = cashDao.getAll().filter { it.shiftId == shiftId }
+    val purchases = purchaseDao.getAllPurchases().filter { it.shiftId == shiftId }
     val salesCash = sales.filter { it.paymentMethod == PaymentMethod.CASH.label }.sumOf { it.totalCents }
     val salesTransfer = sales.filter { it.paymentMethod == PaymentMethod.TRANSFER.label }.sumOf { it.totalCents }
     val expensesCash = expenses.filter { it.paymentMethod == PaymentMethod.CASH.label }.sumOf { it.amountCents }
@@ -226,6 +227,8 @@ class NexoRepository(
       put("manualOutCents", manualOut)
       put("salesCount", sales.size)
       put("expensesCount", expenses.size)
+      put("entriesCount", purchases.size)
+      put("entriesTotalCents", purchases.sumOf { it.totalCents })
     }.toString()
 
     val now = System.currentTimeMillis()
@@ -971,6 +974,7 @@ class NexoRepository(
           performedBy = performedBy,
           purchaseDate = purchaseDate,
           createdAt = now,
+          shiftId = currentShiftId(),
         )
       )
 

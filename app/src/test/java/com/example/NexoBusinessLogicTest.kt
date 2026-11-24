@@ -847,6 +847,7 @@ class NexoBusinessLogicTest {
         NexoDatabase.MIGRATION_2_3,
         NexoDatabase.MIGRATION_3_4,
         NexoDatabase.MIGRATION_4_5,
+        NexoDatabase.MIGRATION_5_6,
       )
       .allowMainThreadQueries()
       .build()

@@ -189,6 +189,7 @@ data class PurchaseEntity(
   val performedBy: String,
   val purchaseDate: Long,
   val createdAt: Long = System.currentTimeMillis(),
+  val shiftId: Long? = null,
 )
 
 @Entity(

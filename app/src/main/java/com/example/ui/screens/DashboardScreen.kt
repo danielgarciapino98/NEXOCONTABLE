@@ -108,6 +108,8 @@ fun DashboardScreen(
   val activeUser = (state.authState as? AuthGateState.Authenticated)?.username ?: config.ownerName
   var showOpenShift by remember { mutableStateOf(false) }
   var showCloseShift by remember { mutableStateOf(false) }
+  var showPrintAfterClose by remember { mutableStateOf(false) }
+  var closedShiftId by remember { mutableStateOf<Long?>(null) }
 
   val (fromMs, toMs) = remember(period) { Formatters.rangeForPeriod(period) }
 
@@ -647,14 +649,16 @@ fun DashboardScreen(
     var closeNotes by remember { mutableStateOf("") }
     var useBillCounter by remember { mutableStateOf(false) }
     var manualCashInput by remember { mutableStateOf("0") }
+    var transferInput by remember { mutableStateOf("0") }
     val physicalCounts = remember { mutableStateMapOf<Long, String>() }
     val manualCashCents = Formatters.parseMoneyToCents(manualCashInput) ?: 0L
+    val transferDeclared = Formatters.parseMoneyToCents(transferInput) ?: 0L
     val counted = if (useBillCounter) {
       denoms.sumOf { it.valueCents * (counts[it.id] ?: 0).toLong() }
     } else {
       manualCashCents
     }
-    val diff = counted - expected
+    val diff = (counted + transferDeclared) - expected
 
     AlertDialog(
       onDismissRequest = { showCloseShift = false },
@@ -679,6 +683,15 @@ fun DashboardScreen(
             value = manualCashInput,
             onValueChange = { manualCashInput = it },
             label = { Text("Efectivo contado") },
+            prefix = { Text(sym) },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+          )
+          OutlinedTextField(
+            value = transferInput,
+            onValueChange = { transferInput = it },
+            label = { Text("Transferencias recibidas") },
             prefix = { Text(sym) },
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
             singleLine = true,
@@ -736,14 +749,6 @@ fun DashboardScreen(
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
           )
-          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { onPrintShiftTicket(shift.id) }, modifier = Modifier.weight(1f)) {
-              Text("Imprimir ticket")
-            }
-            OutlinedButton(onClick = { onShareShiftPdf(shift.id) }, modifier = Modifier.weight(1f)) {
-              Text("Compartir PDF")
-            }
-          }
         }
       },
       confirmButton = {
@@ -761,10 +766,33 @@ fun DashboardScreen(
           onCloseShift(shift.id, counted, breakdown, closeNotes) {
             showCloseShift = false
             counts.clear()
+            closedShiftId = shift.id
+            showPrintAfterClose = true
           }
         }) { Text("Confirmar cierre") }
       },
       dismissButton = { TextButton(onClick = { showCloseShift = false }) { Text("Cancelar") } },
+    )
+  }
+
+  if (showPrintAfterClose && closedShiftId != null) {
+    val id = closedShiftId!!
+    AlertDialog(
+      onDismissRequest = { showPrintAfterClose = false },
+      title = { Text("Turno cerrado #$id") },
+      text = { Text("¿Quieres imprimir el ticket o compartir el PDF del cierre?") },
+      confirmButton = {
+        TextButton(onClick = {
+          onPrintShiftTicket(id)
+          showPrintAfterClose = false
+        }) { Text("Imprimir ticket") }
+      },
+      dismissButton = {
+        TextButton(onClick = {
+          onShareShiftPdf(id)
+          showPrintAfterClose = false
+        }) { Text("Compartir PDF") }
+      },
     )
   }
 }

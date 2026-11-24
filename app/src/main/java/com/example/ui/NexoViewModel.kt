@@ -447,6 +447,42 @@ class NexoViewModel(
     }
   }
 
+  fun adjustStock(
+    productId: Long,
+    newStock: Double,
+    reason: String,
+    note: String,
+    onDone: () -> Unit,
+  ) {
+    if (_isBusy.value) return
+    val product = appState.value.products.firstOrNull { it.id == productId } ?: return
+    val delta = newStock - product.stock
+    if (kotlin.math.abs(delta) < 0.0001) {
+      notify("La existencia no cambió")
+      return
+    }
+    val user = (appState.value.authState as? AuthGateState.Authenticated)?.username ?: "admin"
+    viewModelScope.launch {
+      _isBusy.value = true
+      try {
+        repository.recordInventoryMovement(
+          productId = productId,
+          type = MovementType.ADJUSTMENT,
+          quantity = delta,
+          reason = "$reason${if (note.isBlank()) "" else " - ${note.trim()}"}",
+          performedBy = user,
+        ).onSuccess {
+          notify("Ajuste registrado: $reason")
+          onDone()
+        }.onFailure {
+          notify(it.message ?: "No se pudo registrar el ajuste")
+        }
+      } finally {
+        _isBusy.value = false
+      }
+    }
+  }
+
   fun recordInventoryMovement(
     productId: Long,
     type: MovementType,

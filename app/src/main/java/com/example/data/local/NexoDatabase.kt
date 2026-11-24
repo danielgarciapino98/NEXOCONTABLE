@@ -28,7 +28,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
     ConsumedLicenseTokenEntity::class,
   WorkShiftEntity::class,
   ],
-  version = 5,
+  version = 6,
   exportSchema = false,
 )
 @TypeConverters(Converters::class)
@@ -256,13 +256,20 @@ abstract class NexoDatabase : RoomDatabase() {
       }
     }
 
+    /** v5 -> v6: entradas de mercancía asociadas al turno. */
+    val MIGRATION_5_6 = object : Migration(5, 6) {
+      override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE purchases ADD COLUMN shiftId INTEGER")
+      }
+    }
+
     fun build(context: Context): NexoDatabase {
       return Room.databaseBuilder(
         context.applicationContext,
         NexoDatabase::class.java,
         DB_NAME,
       )
-        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
         // Preserve user data across updates: never enable destructive fallback.
         .build()
     }

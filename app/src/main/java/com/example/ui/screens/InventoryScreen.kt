@@ -19,6 +19,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.FactCheck
 import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.Search
@@ -75,6 +76,7 @@ fun InventoryScreen(
   onClearExternalNewProductCode: () -> Unit = {},
   scannedProduct: ProductEntity? = null,
   onClearScannedProduct: () -> Unit = {},
+  onAdjustStock: (Long, Double, String, String, () -> Unit) -> Unit = { _, _, _, _, _ -> },
   onCreateTempCameraUri: () -> Pair<Uri, File>? = { null },
   onSaveProductImageUri: (Uri, (String) -> Unit) -> Unit = { _, _ -> },
   onSaveProductImageFile: (File, (String) -> Unit) -> Unit = { _, _ -> },
@@ -120,6 +122,7 @@ fun InventoryScreen(
   var showCreateDialog by remember { mutableStateOf(false) }
   var prefillCodeForNew by remember { mutableStateOf("") }
   var movementTargetProduct by remember { mutableStateOf<ProductEntity?>(null) }
+  var adjustTargetProduct by remember { mutableStateOf<ProductEntity?>(null) }
   var showSearchScanner by remember { mutableStateOf(false) }
 
   LaunchedEffect(externalNewProductCode) {
@@ -388,7 +391,10 @@ fun InventoryScreen(
                     if (canWrite) {
                       Row {
                         IconButton(onClick = { movementTargetProduct = product }) {
-                          Icon(Icons.Outlined.SwapVert, contentDescription = "Ajustar o reponer inventario")
+                          Icon(Icons.Outlined.SwapVert, contentDescription = "Entrada o salida")
+                        }
+                        IconButton(onClick = { adjustTargetProduct = product }) {
+                          Icon(Icons.Outlined.FactCheck, contentDescription = "Ajustar existencias con motivo")
                         }
                         IconButton(onClick = { editingProduct = product }) {
                           Icon(Icons.Outlined.Edit, contentDescription = "Editar producto")
@@ -549,6 +555,60 @@ fun InventoryScreen(
           onClearScannedProduct()
         }) { Text("Ajustar existencias") }
       },
+    )
+  }
+
+  adjustTargetProduct?.let { target ->
+    var newQtyInput by remember(target.id) { mutableStateOf(Formatters.formatQuantity(target.stock)) }
+    var selectedReason by remember(target.id) { mutableStateOf("MERMA") }
+    var reasonNote by remember(target.id) { mutableStateOf("") }
+    val reasons = listOf(
+      "MERMA" to "Merma",
+      "DETERIORO" to "Deterioro",
+      "RETIRO_DUENO" to "Retiro del dueño",
+      "ERROR_CONTEO" to "Error de conteo",
+      "OTRO" to "Otro",
+    )
+    AlertDialog(
+      onDismissRequest = { adjustTargetProduct = null },
+      title = { Text("Ajustar existencias: ${target.name}") },
+      text = {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          Text("Existencia actual: ${Formatters.formatQuantity(target.stock)}", style = MaterialTheme.typography.bodySmall)
+          OutlinedTextField(
+            value = newQtyInput,
+            onValueChange = { newQtyInput = it },
+            label = { Text("Nueva existencia real") },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+          )
+          reasons.forEach { (value, label) ->
+            FilterChip(
+              selected = selectedReason == value,
+              onClick = { selectedReason = value },
+              label = { Text(label) },
+            )
+          }
+          OutlinedTextField(
+            value = reasonNote,
+            onValueChange = { reasonNote = it },
+            label = { Text("Observación (opcional)") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+          )
+        }
+      },
+      confirmButton = {
+        TextButton(onClick = {
+          val qty = Formatters.parseQuantity(newQtyInput)
+          if (qty != null && qty >= 0.0) {
+            val label = reasons.first { it.first == selectedReason }.second
+            onAdjustStock(target.id, qty, label, reasonNote) { adjustTargetProduct = null }
+          }
+        }) { Text("Guardar ajuste") }
+      },
+      dismissButton = { TextButton(onClick = { adjustTargetProduct = null }) { Text("Cancelar") } },
     )
   }
 }
