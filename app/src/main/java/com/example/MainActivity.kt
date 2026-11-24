@@ -71,6 +71,7 @@ import com.example.ui.screens.LicenseGateScreen
 import com.example.ui.screens.ManagementScreen
 import com.example.ui.screens.ReportsScreen
 import com.example.ui.screens.SalesScreen
+import com.example.ui.screens.ShiftCloseScreen
 import com.example.ui.theme.NexoContableTheme
 import kotlinx.coroutines.flow.collectLatest
 
@@ -82,6 +83,7 @@ object NexoRoutes {
   const val REPORTS = "reports"
   const val MANAGEMENT = "management"
   const val AUDITS = "audits"
+  const val SHIFT_CLOSE = "shift_close"
 }
 
 private data class NavItem(
@@ -339,9 +341,7 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
                     activeShift = activeShift,
                     workShifts = workShifts,
                     onOpenShift = viewModel::openShift,
-                    onCloseShift = viewModel::closeShift,
-                    onPrintShiftTicket = viewModel::printShiftTicket,
-                    onShareShiftPdf = viewModel::shareShiftPdf,
+                    onCloseShiftRequested = { navController.navigate(NexoRoutes.SHIFT_CLOSE) },
                     onSelectPeriod = viewModel::setDashboardPeriod,
                     onNavigateToLowStock = {
                       inventoryLowStockFilter = true
@@ -480,6 +480,18 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
                     onSaveQrImageUri = viewModel::saveQrImageFromUri,
                     onSavePaymentAccount = viewModel::savePaymentAccount,
                     onDeletePaymentAccount = viewModel::deletePaymentAccount,
+                  )
+                }
+                composable(NexoRoutes.SHIFT_CLOSE) {
+                  ShiftCloseScreen(
+                    state = state,
+                    isBusy = isBusy,
+                    activeShift = activeShift,
+                    workShifts = workShifts,
+                    onBack = { navController.popBackStack() },
+                    onCloseShift = viewModel::closeShift,
+                    onPrintTicket = viewModel::printShiftTicket,
+                    onSharePdf = viewModel::shareShiftPdf,
                   )
                 }
               }

@@ -99,9 +99,7 @@ fun DashboardScreen(
   activeShift: WorkShiftEntity?,
   workShifts: List<WorkShiftEntity>,
   onOpenShift: (openingCashCents: Long, notes: String, onDone: () -> Unit) -> Unit,
-  onCloseShift: (shiftId: Long, countedCashCents: Long, breakdownJson: String, notes: String, onDone: () -> Unit) -> Unit,
-  onPrintShiftTicket: (Long) -> Unit,
-  onShareShiftPdf: (Long) -> Unit,
+  onCloseShiftRequested: () -> Unit,
   onSelectPeriod: (DashboardPeriod) -> Unit,
   onNavigateToLowStock: () -> Unit,
   onNavigateToReports: () -> Unit,
@@ -114,9 +112,6 @@ fun DashboardScreen(
   val df = config.dateFormatPattern
   val activeUser = (state.authState as? AuthGateState.Authenticated)?.username ?: config.ownerName
   var showOpenShift by remember { mutableStateOf(false) }
-  var showCloseShift by remember { mutableStateOf(false) }
-  var showPrintAfterClose by remember { mutableStateOf(false) }
-  var closedShiftId by remember { mutableStateOf<Long?>(null) }
 
   val (fromMs, toMs) = remember(period) { Formatters.rangeForPeriod(period) }
 
@@ -246,7 +241,7 @@ fun DashboardScreen(
             )
             if (state.licenseStatus.canWrite) {
               Button(
-                onClick = { showCloseShift = true },
+                onClick = onCloseShiftRequested,
                 modifier = Modifier.fillMaxWidth().height(46.dp).testTag("dashboard_close_shift_button"),
               ) { Text("Cerrar turno") }
             }
@@ -640,231 +635,4 @@ fun DashboardScreen(
     )
   }
 
-  if (showCloseShift && activeShift != null) {
-    val shift = activeShift
-    val shiftSales = state.sales.filter { it.sale.shiftId == shift.id }
-    val shiftExpenses = state.expenses.filter { it.shiftId == shift.id }
-    val shiftCash = state.cashMovements.filter { it.shiftId == shift.id }
-    val salesCash = shiftSales.filter { it.sale.paymentMethod == PaymentMethod.CASH.label }.sumOf { it.sale.totalCents }
-    val salesTransfer = shiftSales.filter { it.sale.paymentMethod == PaymentMethod.TRANSFER.label }.sumOf { it.sale.totalCents }
-    val expensesCash = shiftExpenses.filter { it.paymentMethod == PaymentMethod.CASH.label }.sumOf { it.amountCents }
-    val manualIn = shiftCash.filter { it.type == CashMovementType.MANUAL_IN && it.paymentChannel == PaymentMethod.CASH.label }.sumOf { it.amountCents }
-    val manualOut = shiftCash.filter { it.type == CashMovementType.MANUAL_OUT && it.paymentChannel == PaymentMethod.CASH.label }.sumOf { it.amountCents }
-    val expected = shift.openingCashCents + salesCash + manualIn - expensesCash - manualOut
-    val denoms = state.cashDenominations.filter { it.currencyCode.equals(config.currencyCode, ignoreCase = true) }.ifEmpty { state.cashDenominations }
-    val counts = remember { mutableStateMapOf<Long, Int>() }
-    var closeNotes by remember { mutableStateOf("") }
-    var useBillCounter by remember { mutableStateOf(false) }
-    var manualCashInput by remember { mutableStateOf("0") }
-    var transferInput by remember { mutableStateOf("0") }
-    var productSearch by remember { mutableStateOf("") }
-    val countFocusRequester = remember { FocusRequester() }
-    val physicalCounts = remember { mutableStateMapOf<Long, String>() }
-    val manualCashCents = Formatters.parseMoneyToCents(manualCashInput) ?: 0L
-    val transferDeclared = Formatters.parseMoneyToCents(transferInput) ?: 0L
-    val counted = if (useBillCounter) {
-      denoms.sumOf { it.valueCents * (counts[it.id] ?: 0).toLong() }
-    } else {
-      manualCashCents
-    }
-    val diff = (counted + transferDeclared) - expected
-    val stockDiffs = state.products.mapNotNull { p ->
-      val typed = physicalCounts[p.id] ?: Formatters.formatQuantity(p.stock)
-      val real = Formatters.parseQuantity(typed) ?: return@mapNotNull null
-      val delta = real - p.stock
-      if (kotlin.math.abs(delta) < 0.0001) null else p to delta
-    }
-    val missingUnits = stockDiffs.filter { it.second < 0 }.sumOf { -it.second }
-    val excessUnits = stockDiffs.filter { it.second > 0 }.sumOf { it.second }
-    val stockDiffValueCents = stockDiffs.sumOf { (it.second * it.first.costPriceCents).toLong() }
-
-    AlertDialog(
-      onDismissRequest = { showCloseShift = false },
-      title = { Text("Cerrar turno #${shift.id}") },
-      text = {
-        Column(
-          modifier = Modifier.verticalScroll(rememberScrollState()),
-          verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-          Text("Ventas efectivo: ${Formatters.formatMoney(salesCash, sym)}", style = MaterialTheme.typography.bodySmall)
-          Text("Ventas transferencia: ${Formatters.formatMoney(salesTransfer, sym)}", style = MaterialTheme.typography.bodySmall)
-          Text("Gastos efectivo: ${Formatters.formatMoney(expensesCash, sym)}", style = MaterialTheme.typography.bodySmall)
-          Text("Entradas: ${Formatters.formatMoney(manualIn, sym)} • Salidas: ${Formatters.formatMoney(manualOut, sym)}", style = MaterialTheme.typography.bodySmall)
-          Text("Efectivo esperado: ${Formatters.formatMoney(expected, sym)}", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
-          val transferMovements = state.cashMovements
-            .filter { it.shiftId == shift.id && it.paymentChannel != PaymentMethod.CASH.label }
-            .sumOf { if (it.isIncome) it.amountCents else -it.amountCents }
-          Text("Transferencias del turno: ${Formatters.formatMoney(salesTransfer + transferMovements, sym)}", style = MaterialTheme.typography.bodySmall)
-          Text("Gastos del turno: ${Formatters.formatMoney(shiftExpenses.sumOf { it.amountCents }, sym)} • Efectivo: ${Formatters.formatMoney(expensesCash, sym)}", style = MaterialTheme.typography.bodySmall)
-          Text(
-            text = "DIFERENCIA EFECTIVO: ${if (diff == 0L) "Cuadrado" else if (diff > 0L) "Sobrante ${Formatters.formatMoney(diff, sym)}" else "Faltante ${Formatters.formatMoney(diff, sym)}"}",
-            color = if (diff < 0L) nexo.loss else nexo.profit,
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.Bold,
-          )
-          Text(
-            text = if (missingUnits <= 0.0 && excessUnits <= 0.0) "MERCANCÍA: Cuadrada" else
-              "MERCANCÍA: faltan ${Formatters.formatQuantity(missingUnits)} • sobran ${Formatters.formatQuantity(excessUnits)} • valor ${Formatters.formatMoney(stockDiffValueCents, sym)}",
-            color = if (missingUnits > 0.0) nexo.loss else nexo.profit,
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.Bold,
-          )
-          HorizontalDivider()
-
-          OutlinedTextField(
-            value = manualCashInput,
-            onValueChange = { manualCashInput = it },
-            label = { Text("Efectivo contado") },
-            prefix = { Text(sym) },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-          )
-          OutlinedTextField(
-            value = transferInput,
-            onValueChange = { transferInput = it },
-            label = { Text("Transferencias recibidas") },
-            prefix = { Text(sym) },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-          )
-          Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Usar contador de billetes", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-            Switch(checked = useBillCounter, onCheckedChange = { useBillCounter = it })
-          }
-          if (useBillCounter) {
-            denoms.forEach { d ->
-              val q = counts[d.id] ?: 0
-              Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(d.label, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-                IconButton(onClick = { counts[d.id] = (q - 1).coerceAtLeast(0) }, modifier = Modifier.height(32.dp)) { Text("-") }
-                Text("$q", style = MaterialTheme.typography.bodySmall)
-                IconButton(onClick = { counts[d.id] = q + 1 }, modifier = Modifier.height(32.dp)) { Text("+") }
-              }
-            }
-          }
-
-          HorizontalDivider()
-          Box(modifier = Modifier.fillMaxWidth().height(200.dp).verticalScroll(rememberScrollState())) {
-          Text("Conteo físico de mercancía", style = MaterialTheme.typography.titleSmall)
-          OutlinedTextField(
-            value = productSearch,
-            onValueChange = { productSearch = it },
-            label = { Text("Buscar producto (código o nombre)") },
-            placeholder = { Text("Puedes usar la pistola o escribir el código") },
-            trailingIcon = { ClearTextButton(value = productSearch, onClear = { productSearch = "" }) },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth().focusRequester(countFocusRequester),
-          )
-          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { runCatching { countFocusRequester.requestFocus() } }) {
-              Text("Buscar con pistola")
-            }
-            OutlinedButton(onClick = { productSearch = "" }) {
-              Text("Ver todos")
-            }
-          }
-          val qSearch = productSearch.trim().lowercase()
-          val productsToCount = state.products.filter { p ->
-            qSearch.isEmpty() || p.code.lowercase().contains(qSearch) || p.name.lowercase().contains(qSearch)
-          }.take(10)
-          productsToCount.forEach { p ->
-            val typed = physicalCounts[p.id] ?: Formatters.formatQuantity(p.stock)
-            val real = Formatters.parseQuantity(typed) ?: p.stock
-            val diffStock = real - p.stock
-            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-              Column(modifier = Modifier.weight(1f)) {
-                Text("${p.code} ${p.name}", style = MaterialTheme.typography.labelSmall)
-                Text(
-                  text = "Teórico: ${Formatters.formatQuantity(p.stock)} • Dif: ${Formatters.formatQuantity(diffStock)}",
-                  style = MaterialTheme.typography.labelSmall,
-                  color = if (diffStock < 0) nexo.loss else if (diffStock > 0) nexo.mediumBlue else MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-              }
-              OutlinedTextField(
-                value = typed,
-                onValueChange = { physicalCounts[p.id] = it },
-                label = { Text("Físico") },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                singleLine = true,
-                modifier = Modifier.width(90.dp),
-              )
-            }
-          }
-          }
-          HorizontalDivider()
-          Text("Total contado: ${Formatters.formatMoney(counted, sym)}", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
-          Text(
-            text = if (diff == 0L) "Cuadrado" else if (diff > 0L) "Sobrante ${Formatters.formatMoney(diff, sym)}" else "Faltante ${Formatters.formatMoney(diff, sym)}",
-            color = if (diff < 0L) nexo.loss else nexo.profit,
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.Bold,
-          )
-          OutlinedTextField(
-            value = closeNotes,
-            onValueChange = { closeNotes = it },
-            label = { Text("Observaciones del cierre (opcional)") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-          )
-        }
-      },
-      confirmButton = {
-        Button(onClick = {
-          val breakdown = JSONArray().apply {
-            denoms.forEach { d ->
-              val q = counts[d.id] ?: 0
-              if (q > 0) put(JSONObject().apply {
-                put("label", d.label)
-                put("valueCents", d.valueCents)
-                put("qty", q)
-              })
-            }
-          }.toString()
-          onCloseShift(shift.id, counted, breakdown, closeNotes) {
-            showCloseShift = false
-            counts.clear()
-            closedShiftId = shift.id
-            showPrintAfterClose = true
-          }
-        }) { Text("Confirmar cierre") }
-      },
-      dismissButton = { TextButton(onClick = { showCloseShift = false }) { Text("Cancelar") } },
-    )
-  }
-
-  if (showPrintAfterClose && closedShiftId != null) {
-    val id = closedShiftId!!
-    val closedShift = workShifts.firstOrNull { it.id == id }
-    AlertDialog(
-      onDismissRequest = { showPrintAfterClose = false },
-      title = { Text("Turno cerrado #$id") },
-      text = {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-          Text(
-            text = if (closedShift != null) {
-              TicketPrinter.shiftPreview(closedShift, sym, df)
-            } else {
-              "Turno cerrado correctamente."
-            },
-            style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
-          )
-          Text("¿Quieres imprimir el ticket o compartir el PDF?")
-        }
-      },
-      confirmButton = {
-        TextButton(onClick = {
-          onPrintShiftTicket(id)
-          showPrintAfterClose = false
-        }) { Text("Imprimir ticket") }
-      },
-      dismissButton = {
-        TextButton(onClick = {
-          onShareShiftPdf(id)
-          showPrintAfterClose = false
-        }) { Text("Compartir PDF") }
-      },
-    )
-  }
 }
