@@ -371,6 +371,12 @@ interface WorkShiftDao {
 
   @Update
   suspend fun update(shift: WorkShiftEntity)
+
+  @Query("DELETE FROM work_shifts")
+  suspend fun deleteAll()
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun insertAll(shifts: List<WorkShiftEntity>)
 }
 
 @Dao

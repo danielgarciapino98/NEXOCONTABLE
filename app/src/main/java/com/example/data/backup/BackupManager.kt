@@ -22,7 +22,9 @@ import com.example.data.local.PurchaseItemEntity
 import com.example.data.local.SaleEntity
 import com.example.data.local.SaleItemEntity
 import com.example.data.local.UserAccountEntity
+import com.example.data.local.WorkShiftEntity
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -50,7 +52,7 @@ class BackupManager(
 ) {
 
   companion object {
-    const val FORMAT_VERSION = 3
+    const val FORMAT_VERSION = 4
     const val MIN_SUPPORTED_VERSION = 1
     const val APP_SIGNATURE = "NEXO_CONTABLE_BACKUP"
   }
@@ -72,6 +74,7 @@ class BackupManager(
     val cashAudits = db.cashAuditDao().getAll()
     val invAudits = db.inventoryAuditDao().getAllAudits()
     val invAuditItems = db.inventoryAuditDao().getAllAuditItems()
+    val workShifts = db.workShiftDao().observeAll().first()
 
     val productImagesB64 = JSONObject()
     val qrImagesB64 = JSONObject()
@@ -102,6 +105,7 @@ class BackupManager(
       put("cashAudits", JSONArray().apply { cashAudits.forEach { put(cashAuditToJson(it)) } })
       put("inventoryAudits", JSONArray().apply { invAudits.forEach { put(invAuditToJson(it)) } })
       put("inventoryAuditItems", JSONArray().apply { invAuditItems.forEach { put(invAuditItemToJson(it)) } })
+      put("workShifts", JSONArray().apply { workShifts.forEach { put(workShiftToJson(it)) } })
       // La información de licencias se mantiene fuera de los respaldos comerciales.
       put("productImagesBase64", productImagesB64)
       put("qrImagesBase64", qrImagesB64)
@@ -222,6 +226,7 @@ class BackupManager(
         db.productDao().deleteAll()
         db.userAccountDao().deleteAll()
         db.businessConfigDao().deleteAll()
+        db.workShiftDao().deleteAll()
 
         db.businessConfigDao().upsertConfig(finalConfig)
         db.userAccountDao().insertAll(parsed.users)
@@ -238,6 +243,7 @@ class BackupManager(
         db.cashAuditDao().insertAll(parsed.cashAudits)
         db.inventoryAuditDao().insertAllAudits(parsed.inventoryAudits)
         db.inventoryAuditDao().insertAllAuditItems(parsed.inventoryAuditItems)
+        db.workShiftDao().insertAll(parsed.workShifts)
       }
 
       parsed.users.first().username
@@ -261,6 +267,7 @@ class BackupManager(
     val inventoryAudits: List<InventoryAuditEntity>,
     val inventoryAuditItems: List<InventoryAuditItemEntity>,
     val consumedLicenseTokens: List<ConsumedLicenseTokenEntity>,
+    val workShifts: List<WorkShiftEntity>,
   )
 
   private fun parseDataObject(data: JSONObject, restoreImages: Boolean): ParsedBackupData {
@@ -371,6 +378,7 @@ class BackupManager(
         notes = o.optString("notes", ""),
         performedBy = o.getString("performedBy"),
         timestamp = o.getLong("timestamp"),
+        shiftId = if (o.isNull("shiftId")) null else o.optLong("shiftId"),
       )
     }
 
@@ -406,6 +414,7 @@ class BackupManager(
         performedBy = o.getString("performedBy"),
         purchaseDate = o.getLong("purchaseDate"),
         createdAt = o.optLong("createdAt", System.currentTimeMillis()),
+        shiftId = if (o.isNull("shiftId")) null else o.optLong("shiftId"),
       )
     }
 
@@ -438,6 +447,7 @@ class BackupManager(
         performedBy = o.getString("performedBy"),
         expenseDate = o.getLong("expenseDate"),
         createdAt = o.optLong("createdAt", System.currentTimeMillis()),
+        shiftId = if (o.isNull("shiftId")) null else o.optLong("shiftId"),
       )
     }
 
@@ -455,6 +465,7 @@ class BackupManager(
         referenceId = if (o.isNull("referenceId")) null else o.optLong("referenceId"),
         performedBy = o.getString("performedBy"),
         timestamp = o.getLong("timestamp"),
+        shiftId = if (o.isNull("shiftId")) null else o.optLong("shiftId"),
       )
     }
 
@@ -571,6 +582,24 @@ class BackupManager(
       )
     }
 
+    val shiftArr = data.optJSONArray("workShifts") ?: JSONArray()
+    val workShifts = List(shiftArr.length()) { i ->
+      val o = shiftArr.getJSONObject(i)
+      WorkShiftEntity(
+        id = o.getLong("id"),
+        openedAt = o.getLong("openedAt"),
+        closedAt = if (o.isNull("closedAt")) null else o.getLong("closedAt"),
+        username = o.getString("username"),
+        openingCashCents = o.getLong("openingCashCents"),
+        notes = o.optString("notes", ""),
+        expectedCashCents = if (o.isNull("expectedCashCents")) null else o.optLong("expectedCashCents"),
+        countedCashCents = if (o.isNull("countedCashCents")) null else o.optLong("countedCashCents"),
+        differenceCents = if (o.isNull("differenceCents")) null else o.optLong("differenceCents"),
+        summaryJson = o.optString("summaryJson", "{}"),
+        denominationBreakdownJson = o.optString("denominationBreakdownJson", "[]"),
+      )
+    }
+
     return ParsedBackupData(
       config = config,
       users = users,
@@ -588,6 +617,7 @@ class BackupManager(
       inventoryAudits = inventoryAudits,
       inventoryAuditItems = inventoryAuditItems,
       consumedLicenseTokens = consumedTokens,
+      workShifts = workShifts,
     )
   }
 
@@ -679,6 +709,7 @@ class BackupManager(
     put("notes", s.notes)
     put("performedBy", s.performedBy)
     put("timestamp", s.timestamp)
+    put("shiftId", s.shiftId ?: JSONObject.NULL)
   }
 
   private fun saleItemToJson(i: SaleItemEntity) = JSONObject().apply {
@@ -706,6 +737,7 @@ class BackupManager(
     put("performedBy", p.performedBy)
     put("purchaseDate", p.purchaseDate)
     put("createdAt", p.createdAt)
+    put("shiftId", p.shiftId ?: JSONObject.NULL)
   }
 
   private fun purchaseItemToJson(i: PurchaseItemEntity) = JSONObject().apply {
@@ -730,6 +762,7 @@ class BackupManager(
     put("performedBy", e.performedBy)
     put("expenseDate", e.expenseDate)
     put("createdAt", e.createdAt)
+    put("shiftId", e.shiftId ?: JSONObject.NULL)
   }
 
   private fun cashToJson(c: CashMovementEntity) = JSONObject().apply {
@@ -743,6 +776,7 @@ class BackupManager(
     put("referenceId", c.referenceId ?: JSONObject.NULL)
     put("performedBy", c.performedBy)
     put("timestamp", c.timestamp)
+    put("shiftId", c.shiftId ?: JSONObject.NULL)
   }
 
   private fun accountToJson(a: PaymentAccountEntity) = JSONObject().apply {
@@ -819,6 +853,20 @@ class BackupManager(
     put("actualStock", i.actualStock)
     put("difference", i.difference)
     put("adjustmentApplied", i.adjustmentApplied)
+  }
+
+  private fun workShiftToJson(s: WorkShiftEntity) = JSONObject().apply {
+    put("id", s.id)
+    put("openedAt", s.openedAt)
+    put("closedAt", s.closedAt ?: JSONObject.NULL)
+    put("username", s.username)
+    put("openingCashCents", s.openingCashCents)
+    put("notes", s.notes)
+    put("expectedCashCents", s.expectedCashCents ?: JSONObject.NULL)
+    put("countedCashCents", s.countedCashCents ?: JSONObject.NULL)
+    put("differenceCents", s.differenceCents ?: JSONObject.NULL)
+    put("summaryJson", s.summaryJson)
+    put("denominationBreakdownJson", s.denominationBreakdownJson)
   }
 
   private fun consumedTokenToJson(t: ConsumedLicenseTokenEntity) = JSONObject().apply {

@@ -787,6 +787,7 @@ class NexoViewModel(
     countedCashCents: Long,
     breakdownJson: String,
     notes: String,
+    stockDifferenceCents: Long = 0L,
     onDone: () -> Unit,
   ) {
     if (_isBusy.value) return
@@ -794,7 +795,7 @@ class NexoViewModel(
     viewModelScope.launch {
       _isBusy.value = true
       try {
-        repository.closeShift(shiftId, countedCashCents, breakdownJson, notes, user)
+        repository.closeShift(shiftId, countedCashCents, breakdownJson, notes, user, stockDifferenceCents)
           .onSuccess { notify("Turno cerrado y cuadre guardado"); onDone() }
           .onFailure { notify(it.message ?: "No se pudo cerrar el turno") }
       } finally {

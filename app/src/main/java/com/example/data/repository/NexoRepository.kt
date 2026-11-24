@@ -171,28 +171,17 @@ class NexoRepository(
     if (openingCashCents < 0L) throw BusinessRuleException("El efectivo inicial no puede ser negativo.")
     if (workShiftDao.getActive() != null) throw BusinessRuleException("Ya hay un turno abierto. Ciérralo antes de abrir otro.")
     val now = System.currentTimeMillis()
+    val cfg = configDao.getConfig()
+    // El saldo inicial se registra una sola vez al configurar el negocio; aquí solo se toma como fondo del turno.
+    val effectiveOpening = if (openingCashCents == 0L) cfg?.initialCashBalanceCents ?: 0L else openingCashCents
     val id = workShiftDao.insert(
       WorkShiftEntity(
         openedAt = now,
         username = username,
-        openingCashCents = openingCashCents,
+        openingCashCents = effectiveOpening,
         notes = notes.trim(),
       )
     )
-    if (openingCashCents > 0L) {
-      cashDao.insert(
-        CashMovementEntity(
-          type = CashMovementType.OPENING,
-          amountCents = openingCashCents,
-          isIncome = true,
-          paymentChannel = PaymentMethod.CASH.label,
-          description = "Apertura de turno",
-          performedBy = username,
-          timestamp = now,
-          shiftId = id,
-        )
-      )
-    }
     id
   }
 
@@ -202,6 +191,7 @@ class NexoRepository(
     breakdownJson: String,
     notes: String,
     username: String,
+    stockDifferenceCents: Long = 0L,
   ): Result<Long> = runCatching {
     ensureWriteLicenseAllowed()
     val shift = workShiftDao.getById(shiftId) ?: throw BusinessRuleException("Turno no encontrado.")
@@ -217,14 +207,14 @@ class NexoRepository(
     val expensesCash = expenses.filter { it.paymentMethod == PaymentMethod.CASH.label }.sumOf { it.amountCents }
     val manualIn = cash.filter { it.type == CashMovementType.MANUAL_IN && it.shiftId == shiftId && it.paymentChannel == PaymentMethod.CASH.label }.sumOf { it.amountCents }
     val manualOut = cash.filter { it.type == CashMovementType.MANUAL_OUT && it.shiftId == shiftId && it.paymentChannel == PaymentMethod.CASH.label }.sumOf { it.amountCents }
-    val expected = shift.openingCashCents + salesCash + manualIn - expensesCash - manualOut
+    val purchasePaymentsCash = cash.filter {
+      it.type == CashMovementType.PURCHASE_PAYMENT && it.paymentChannel == PaymentMethod.CASH.label
+    }.sumOf { it.amountCents }
+    val expected = shift.openingCashCents + salesCash + manualIn - expensesCash - manualOut - purchasePaymentsCash
     val transfersIn = cash.filter {
       it.isIncome && it.paymentChannel != PaymentMethod.CASH.label
     }.sumOf { it.amountCents }
-    val writeOffCents = movementDao.getAll().filter { mv ->
-      mv.timestamp in shift.openedAt..System.currentTimeMillis() && mv.quantityDelta < 0.0 &&
-        mv.type in setOf(MovementType.ADJUSTMENT, MovementType.LOSS, MovementType.DAMAGED)
-    }.sumOf { mv -> (-mv.quantityDelta * mv.unitCostCents.toDouble()).toLong() }
+    val difference = countedCashCents + transfersIn - expected + stockDifferenceCents
 
     val summary = JSONObject().apply {
       put("salesCashCents", salesCash)
@@ -237,8 +227,9 @@ class NexoRepository(
       put("entriesCount", purchases.size)
       put("entriesTotalCents", purchases.sumOf { it.totalCents })
       put("transfersCents", transfersIn)
-      put("writeOffCents", writeOffCents)
-      put("expensesCents", expenses.sumOf { it.amountCents })
+      put("purchasePaymentsCents", purchasePaymentsCash)
+      put("stockDifferenceCents", stockDifferenceCents)
+      put("differenceCents", difference)
     }.toString()
 
     val now = System.currentTimeMillis()
@@ -247,7 +238,7 @@ class NexoRepository(
         closedAt = now,
         expectedCashCents = expected,
         countedCashCents = countedCashCents,
-        differenceCents = countedCashCents - expected,
+        differenceCents = difference,
         notes = if (notes.isBlank()) shift.notes else "${shift.notes} ${notes.trim()}".trim(),
         summaryJson = summary,
         denominationBreakdownJson = breakdownJson,
@@ -263,11 +254,11 @@ class NexoRepository(
         otherPaymentSalesCents = 0L,
         otherInflowsCents = manualIn,
         expensesCents = expensesCash,
-        purchasePaymentsCents = 0L,
+        purchasePaymentsCents = purchasePaymentsCash,
         otherOutflowsCents = manualOut,
         expectedCashCents = expected,
         countedCashCents = countedCashCents,
-        differenceCents = countedCashCents - expected,
+        differenceCents = difference,
         denominationBreakdownJson = breakdownJson,
         notes = notes.trim(),
         performedBy = username,

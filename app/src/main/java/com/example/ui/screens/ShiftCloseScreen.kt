@@ -79,7 +79,7 @@ fun ShiftCloseScreen(
   onAdjustStock: (Long, Double, String, String, () -> Unit) -> Unit = { _, _, _, _, _ -> },
   onDownloadPdf: (Context, Uri, Long) -> Unit = { _, _, _ -> },
   onBack: () -> Unit,
-  onCloseShift: (Long, Long, String, String, () -> Unit) -> Unit,
+  onCloseShift: (Long, Long, String, String, Long, () -> Unit) -> Unit,
   onPrintTicket: (Long) -> Unit,
   onSharePdf: (Long) -> Unit,
 ) {
@@ -376,7 +376,7 @@ fun ShiftCloseScreen(
               }
             }
           }.toString()
-          onCloseShift(shift.id, counted, breakdown, notes) {
+          onCloseShift(shift.id, counted, breakdown, notes, stockValueCents) {
             closedShiftId = shift.id
             showPreview = true
           }
