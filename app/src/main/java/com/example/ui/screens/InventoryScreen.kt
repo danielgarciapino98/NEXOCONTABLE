@@ -42,6 +42,7 @@ import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -403,7 +404,14 @@ fun InventoryScreen(
                         IconButton(onClick = { adjustTargetProduct = product }) {
                           Icon(Icons.Outlined.FactCheck, contentDescription = "Ajustar existencias con motivo")
                         }
-                        IconButton(onClick = { editingProduct = product }) {
+                        IconButton(
+                          onClick = {
+                            showCreateDialog = false
+                            prefillCodeForNew = ""
+                            editingProduct = product
+                          },
+                          modifier = Modifier.testTag("edit_product_${product.id}"),
+                        ) {
                           Icon(Icons.Outlined.Edit, contentDescription = "Editar producto")
                         }
                       }
@@ -489,6 +497,7 @@ fun InventoryScreen(
   }
 
   if (showCreateDialog || editingProduct != null) {
+    key(editingProduct?.id ?: -1L) {
     ProductFormDialog(
       existing = editingProduct,
       prefillCode = prefillCodeForNew,
@@ -523,6 +532,7 @@ fun InventoryScreen(
         }
       },
     )
+    }
   }
 
   movementTargetProduct?.let { target ->
