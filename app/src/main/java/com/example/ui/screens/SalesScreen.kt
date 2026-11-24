@@ -59,6 +59,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.core.Formatters
+import com.example.core.TicketPrinter
 import com.example.data.local.PaymentMethod
 import com.example.data.local.ProductEntity
 import com.example.data.local.SaleWithItems
@@ -69,6 +70,7 @@ import com.example.ui.components.ClearTextButton
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.ProductThumbnail
 import com.example.ui.components.StatusPill
+import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalNexoColors
 import kotlin.math.roundToLong
@@ -117,6 +119,7 @@ fun SalesScreen(
   var showCheckoutDialog by remember { mutableStateOf(false) }
   var editingQtyEntry by remember { mutableStateOf<SaleCartEntry?>(null) }
   var showPosScanner by remember { mutableStateOf(false) }
+  var showTicketPreview by remember { mutableStateOf(false) }
 
   val filteredProducts = remember(state.products, productSearch) {
     val q = productSearch.trim().lowercase()
@@ -493,15 +496,35 @@ fun SalesScreen(
       onDismiss = onDismissReceipt,
       onSharePdf = { onShareReceiptPdf(sale) },
       onPrintPdf = { onPrintReceiptPdf(context, sale) },
-      onPrintTicket = {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-          ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
-        ) {
-          bluetoothPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
-        } else {
-          onPrintTicket(sale)
-        }
+      onPrintTicket = { showTicketPreview = true },
+    )
+  }
+
+  if (showTicketPreview && lastCompletedSale != null) {
+    val sale = lastCompletedSale!!
+    val config = state.config
+    AlertDialog(
+      onDismissRequest = { showTicketPreview = false },
+      title = { Text("Vista previa del ticket") },
+      text = {
+        Text(
+          text = if (config != null) TicketPrinter.salePreview(sale, config) else "Sin configuración de negocio",
+          style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
+        )
       },
+      confirmButton = {
+        TextButton(onClick = {
+          showTicketPreview = false
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
+          ) {
+            bluetoothPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
+          } else {
+            onPrintTicket(sale)
+          }
+        }) { Text("Imprimir") }
+      },
+      dismissButton = { TextButton(onClick = { showTicketPreview = false }) { Text("Cancelar") } },
     )
   }
 

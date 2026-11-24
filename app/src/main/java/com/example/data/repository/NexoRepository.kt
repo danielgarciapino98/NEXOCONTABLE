@@ -218,6 +218,13 @@ class NexoRepository(
     val manualIn = cash.filter { it.type == CashMovementType.MANUAL_IN && it.shiftId == shiftId && it.paymentChannel == PaymentMethod.CASH.label }.sumOf { it.amountCents }
     val manualOut = cash.filter { it.type == CashMovementType.MANUAL_OUT && it.shiftId == shiftId && it.paymentChannel == PaymentMethod.CASH.label }.sumOf { it.amountCents }
     val expected = shift.openingCashCents + salesCash + manualIn - expensesCash - manualOut
+    val transfersIn = cash.filter {
+      it.isIncome && it.paymentChannel != PaymentMethod.CASH.label
+    }.sumOf { it.amountCents }
+    val writeOffCents = movementDao.getAll().filter { mv ->
+      mv.timestamp in shift.openedAt..now && mv.quantityDelta < 0.0 &&
+        mv.type in setOf(MovementType.ADJUSTMENT, MovementType.LOSS, MovementType.DAMAGED)
+    }.sumOf { mv -> (-mv.quantityDelta * mv.unitCostCents.toDouble()).toLong() }
 
     val summary = JSONObject().apply {
       put("salesCashCents", salesCash)
@@ -229,6 +236,9 @@ class NexoRepository(
       put("expensesCount", expenses.size)
       put("entriesCount", purchases.size)
       put("entriesTotalCents", purchases.sumOf { it.totalCents })
+      put("transfersCents", transfersIn)
+      put("writeOffCents", writeOffCents)
+      put("expensesCents", expenses.sumOf { it.amountCents })
     }.toString()
 
     val now = System.currentTimeMillis()

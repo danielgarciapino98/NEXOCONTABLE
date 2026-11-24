@@ -5,9 +5,11 @@ import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothSocket
 import com.example.data.local.BusinessConfigEntity
 import com.example.data.local.SaleWithItems
+import com.example.data.local.WorkShiftEntity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.OutputStream
+import java.nio.charset.Charset
 import java.util.UUID
 
 /** Impresión ESC/POS sobre impresora Bluetooth SPP clásica (Mr Boss). */
@@ -15,6 +17,43 @@ class TicketPrinter(private val macAddress: String?) {
 
   companion object {
     private val SPP_UUID: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
+
+    fun testPreview(config: BusinessConfigEntity): String = buildString {
+      appendLine(config.businessName)
+      appendLine("Prueba de impresion")
+      appendLine("Nexo Contable")
+      appendLine("------------------------")
+    }
+
+    fun shiftPreview(shift: WorkShiftEntity, symbol: String, dateFormat: String): String = buildString {
+      appendLine("CIERRE DE TURNO #${shift.id}")
+      appendLine("Abierto: ${Formatters.formatDateTime(shift.openedAt, dateFormat)}")
+      appendLine("Fondo: ${Formatters.formatMoney(shift.openingCashCents, symbol)}")
+      appendLine("Esperado: ${Formatters.formatMoney(shift.expectedCashCents ?: 0L, symbol)}")
+      appendLine("Contado: ${Formatters.formatMoney(shift.countedCashCents ?: 0L, symbol)}")
+      appendLine("Diferencia: ${Formatters.formatMoney(shift.differenceCents ?: 0L, symbol)}")
+      appendLine("------------------------")
+    }
+
+    fun salePreview(sale: SaleWithItems, config: BusinessConfigEntity): String = buildString {
+      val s = sale.sale
+      val sym = s.currencySymbol.ifBlank { config.currencySymbol }
+      appendLine(config.businessName)
+      appendLine("Comprobante ${s.receiptNumber}")
+      appendLine(Formatters.formatDateTime(s.timestamp, config.dateFormatPattern))
+      appendLine("--------------------------------")
+      sale.items.forEach { item ->
+        appendLine("${item.productCodeSnapshot} ${item.productNameSnapshot.take(18)}")
+        appendLine("  ${Formatters.formatQuantity(item.quantity)} x ${Formatters.formatMoney(item.unitPriceCents, sym)} = ${Formatters.formatMoney(item.lineTotalCents, sym)}")
+      }
+      appendLine("--------------------------------")
+      appendLine("Subtotal: ${Formatters.formatMoney(s.subtotalCents, sym)}")
+      if (s.discountCents > 0L) appendLine("Descuento: -${Formatters.formatMoney(s.discountCents, sym)}")
+      appendLine("TOTAL: ${Formatters.formatMoney(s.totalCents, sym)}")
+      appendLine("Recibido: ${Formatters.formatMoney(s.amountPaidCents, sym)}")
+      appendLine("Cambio: ${Formatters.formatMoney(s.changeCents, sym)}")
+      appendLine(config.reportFooterNote)
+    }
   }
 
   suspend fun printText(lines: List<String>): Result<Unit> = withContext(Dispatchers.IO) {
@@ -69,15 +108,17 @@ class TicketPrinter(private val macAddress: String?) {
       adapter.cancelDiscovery()
       socket.connect()
       val out: OutputStream = socket.outputStream
-      out.write(byteArrayOf(0x1B, 0x40)) // init
-      out.write(byteArrayOf(0x1B, 0x74, 0x00)) // charset
-      out.write(byteArrayOf(0x1B, 0x61, 0x01)) // centered
+      out.write(byteArrayOf(0x1B, 0x40)) // ESC @ init
+      out.write(byteArrayOf(0x1B, 0x4D, 0x00)) // ESC M 0 - fuente A
+      out.write(byteArrayOf(0x1D, 0x21, 0x00)) // GS ! 0 - tamaño normal
+      out.write(byteArrayOf(0x1B, 0x61, 0x00)) // ESC a 0 - alinear izquierda
+      val cp437 = Charset.forName("CP437")
       lines.forEach { line ->
-        out.write(line.toByteArray(Charsets.UTF_8))
+        out.write(line.toByteArray(cp437))
         out.write(0x0A)
       }
-      out.write(byteArrayOf(0x0A, 0x0A))
-      out.write(byteArrayOf(0x1D, 0x56, 0x42, 0x00)) // partial cut
+      out.write(byteArrayOf(0x1B, 0x64, 0x02)) // ESC d 2 - avanzar 2 líneas
+      out.write(byteArrayOf(0x1D, 0x56, 0x42, 0x00)) // GS V B - corte parcial
       out.flush()
     } finally {
       runCatching { socket.close() }

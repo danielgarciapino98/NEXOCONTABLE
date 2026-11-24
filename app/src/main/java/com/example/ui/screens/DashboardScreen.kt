@@ -3,6 +3,7 @@ package com.example.ui.screens
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -62,6 +63,7 @@ import androidx.compose.ui.unit.dp
 import com.example.core.DashboardPeriod
 import com.example.core.Formatters
 import com.example.core.LicenseStatus
+import com.example.core.TicketPrinter
 import com.example.data.local.CashMovementType
 import com.example.data.local.PaymentMethod
 import com.example.data.local.WorkShiftEntity
@@ -79,6 +81,7 @@ import com.example.ui.components.NativeBarChart
 import com.example.ui.components.NativeDonutBreakdownCard
 import com.example.ui.components.NexoLogoImage
 import com.example.ui.components.StatusPill
+import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalNexoColors
 
 private data class RecentOperationItem(
@@ -656,7 +659,6 @@ fun DashboardScreen(
     var transferInput by remember { mutableStateOf("0") }
     var productSearch by remember { mutableStateOf("") }
     val countFocusRequester = remember { FocusRequester() }
-    LaunchedEffect(Unit) { runCatching { countFocusRequester.requestFocus() } }
     val physicalCounts = remember { mutableStateMapOf<Long, String>() }
     val manualCashCents = Formatters.parseMoneyToCents(manualCashInput) ?: 0L
     val transferDeclared = Formatters.parseMoneyToCents(transferInput) ?: 0L
@@ -680,10 +682,7 @@ fun DashboardScreen(
       onDismissRequest = { showCloseShift = false },
       title = { Text("Cerrar turno #${shift.id}") },
       text = {
-        Column(
-          modifier = Modifier.verticalScroll(rememberScrollState()),
-          verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
           Text("Ventas efectivo: ${Formatters.formatMoney(salesCash, sym)}", style = MaterialTheme.typography.bodySmall)
           Text("Ventas transferencia: ${Formatters.formatMoney(salesTransfer, sym)}", style = MaterialTheme.typography.bodySmall)
           Text("Gastos efectivo: ${Formatters.formatMoney(expensesCash, sym)}", style = MaterialTheme.typography.bodySmall)
@@ -693,6 +692,20 @@ fun DashboardScreen(
             .filter { it.shiftId == shift.id && it.paymentChannel != PaymentMethod.CASH.label }
             .sumOf { if (it.isIncome) it.amountCents else -it.amountCents }
           Text("Transferencias del turno: ${Formatters.formatMoney(salesTransfer + transferMovements, sym)}", style = MaterialTheme.typography.bodySmall)
+          Text("Gastos del turno: ${Formatters.formatMoney(expenses.sumOf { it.amountCents }, sym)} • Efectivo: ${Formatters.formatMoney(expensesCash, sym)}", style = MaterialTheme.typography.bodySmall)
+          Text(
+            text = "DIFERENCIA EFECTIVO: ${if (diff == 0L) "Cuadrado" else if (diff > 0L) "Sobrante ${Formatters.formatMoney(diff, sym)}" else "Faltante ${Formatters.formatMoney(diff, sym)}"}",
+            color = if (diff < 0L) nexo.loss else nexo.profit,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Bold,
+          )
+          Text(
+            text = if (missingUnits <= 0.0 && excessUnits <= 0.0) "MERCANCÍA: Cuadrada" else
+              "MERCANCÍA: faltan ${Formatters.formatQuantity(missingUnits)} • sobran ${Formatters.formatQuantity(excessUnits)} • valor ${Formatters.formatMoney(stockDiffValueCents, sym)}",
+            color = if (missingUnits > 0.0) nexo.loss else nexo.profit,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Bold,
+          )
           HorizontalDivider()
 
           OutlinedTextField(
@@ -730,6 +743,7 @@ fun DashboardScreen(
           }
 
           HorizontalDivider()
+          Box(modifier = Modifier.fillMaxWidth().height(320.dp).verticalScroll(rememberScrollState())) {
           Text("Conteo físico de mercancía", style = MaterialTheme.typography.titleSmall)
           OutlinedTextField(
             value = productSearch,
@@ -740,6 +754,9 @@ fun DashboardScreen(
             singleLine = true,
             modifier = Modifier.fillMaxWidth().focusRequester(countFocusRequester),
           )
+          OutlinedButton(onClick = { runCatching { countFocusRequester.requestFocus() } }) {
+            Text("Buscar con pistola")
+          }
           val qSearch = productSearch.trim().lowercase()
           val productsToCount = state.products.filter { p ->
             qSearch.isEmpty() || p.code.lowercase().contains(qSearch) || p.name.lowercase().contains(qSearch)
@@ -767,16 +784,7 @@ fun DashboardScreen(
               )
             }
           }
-          Text(
-            text = if (missingUnits <= 0.0 && excessUnits <= 0.0) {
-              "Mercancía cuadrada"
-            } else {
-              "Mercancía: faltan ${Formatters.formatQuantity(missingUnits)} • sobran ${Formatters.formatQuantity(excessUnits)} • valor ${Formatters.formatMoney(stockDiffValueCents, sym)}"
-            },
-            color = if (missingUnits > 0.0) nexo.loss else nexo.profit,
-            style = MaterialTheme.typography.bodySmall,
-            fontWeight = FontWeight.SemiBold,
-          )
+          }
           HorizontalDivider()
           Text("Total contado: ${Formatters.formatMoney(counted, sym)}", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
           Text(
@@ -820,10 +828,23 @@ fun DashboardScreen(
 
   if (showPrintAfterClose && closedShiftId != null) {
     val id = closedShiftId!!
+    val closedShift = workShifts.firstOrNull { it.id == id }
     AlertDialog(
       onDismissRequest = { showPrintAfterClose = false },
       title = { Text("Turno cerrado #$id") },
-      text = { Text("¿Quieres imprimir el ticket o compartir el PDF del cierre?") },
+      text = {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          Text(
+            text = if (closedShift != null) {
+              TicketPrinter.shiftPreview(closedShift, sym, df)
+            } else {
+              "Turno cerrado correctamente."
+            },
+            style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
+          )
+          Text("¿Quieres imprimir el ticket o compartir el PDF?")
+        }
+      },
       confirmButton = {
         TextButton(onClick = {
           onPrintShiftTicket(id)

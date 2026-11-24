@@ -73,6 +73,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.core.Formatters
 import com.example.core.LegalContent
+import com.example.core.TicketPrinter
 import com.example.core.LicenseReserveState
 import com.example.core.LicenseStatus
 import com.example.core.SUPPORTED_CURRENCIES
@@ -611,6 +612,7 @@ private fun SettingsTab(
   var showPasswordDialog by remember { mutableStateOf(false) }
   var showCurrencyWarningDialog by remember { mutableStateOf(false) }
   var showLegalDialog by remember { mutableStateOf(false) }
+  var showTestPreview by remember { mutableStateOf(false) }
   var legalTab by remember { mutableIntStateOf(0) }
 
   LazyColumn(
@@ -856,7 +858,7 @@ private fun SettingsTab(
               ) {
                 btPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
               } else {
-                onPrintTestTicket()
+                showTestPreview = true
               }
             },
             modifier = Modifier.fillMaxWidth(),
@@ -1029,6 +1031,27 @@ private fun SettingsTab(
         }
       },
       confirmButton = { TextButton(onClick = { showLegalDialog = false }) { Text("Cerrar") } },
+    )
+  }
+
+  if (showTestPreview) {
+    AlertDialog(
+      onDismissRequest = { showTestPreview = false },
+      title = { Text("Vista previa del ticket") },
+      text = { Text(TicketPrinter.testPreview(config), style = MaterialTheme.typography.bodySmall) },
+      confirmButton = {
+        TextButton(onClick = {
+          showTestPreview = false
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
+          ) {
+            btPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
+          } else {
+            onPrintTestTicket()
+          }
+        }) { Text("Imprimir") }
+      },
+      dismissButton = { TextButton(onClick = { showTestPreview = false }) { Text("Cancelar") } },
     )
   }
 }
