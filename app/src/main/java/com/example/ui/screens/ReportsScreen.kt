@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -103,6 +104,7 @@ fun ReportsScreen(
   var pickingStart by remember { mutableStateOf(false) }
   var pickingEnd by remember { mutableStateOf(false) }
   var activeDrillDown by remember { mutableStateOf<KpiDrillDownDetail?>(null) }
+  val tableScrollState = rememberScrollState()
 
   val payload = remember(
     selectedType,
@@ -327,10 +329,10 @@ fun ReportsScreen(
           colors = CardDefaults.cardColors(containerColor = nexo.navy),
         ) {
           Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+            modifier = Modifier.fillMaxWidth().horizontalScroll(tableScrollState).padding(horizontal = 12.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
           ) {
-            payload.columns.forEachIndexed { idx, col ->
+            payload.columns.forEach { col ->
               Text(
                 text = col,
                 style = MaterialTheme.typography.labelSmall,
@@ -338,7 +340,7 @@ fun ReportsScreen(
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(payload.columnWeights.getOrElse(idx) { 1f }),
+                modifier = Modifier.width(110.dp),
               )
             }
           }
@@ -363,17 +365,17 @@ fun ReportsScreen(
             border = BorderStroke(1.dp, nexo.cardBorder),
           ) {
             Row(
-              modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+              modifier = Modifier.fillMaxWidth().horizontalScroll(tableScrollState).padding(horizontal = 12.dp, vertical = 10.dp),
               horizontalArrangement = Arrangement.spacedBy(6.dp),
               verticalAlignment = Alignment.CenterVertically,
             ) {
-              row.forEachIndexed { idx, cell ->
+              row.forEach { cell ->
                 Text(
                   text = cell,
                   style = MaterialTheme.typography.bodySmall,
                   maxLines = 2,
                   overflow = TextOverflow.Ellipsis,
-                  modifier = Modifier.weight(payload.columnWeights.getOrElse(idx) { 1f }),
+                  modifier = Modifier.width(110.dp),
                 )
               }
             }

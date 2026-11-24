@@ -221,8 +221,15 @@ class NexoViewModel(
   private val _scannedInventoryProduct = MutableStateFlow<ProductEntity?>(null)
   val scannedInventoryProduct: StateFlow<ProductEntity?> = _scannedInventoryProduct.asStateFlow()
 
+  private val _scannedCloseProduct = MutableStateFlow<ProductEntity?>(null)
+  val scannedCloseProduct: StateFlow<ProductEntity?> = _scannedCloseProduct.asStateFlow()
+
   fun clearScannedInventoryProduct() {
     _scannedInventoryProduct.value = null
+  }
+
+  fun clearScannedCloseProduct() {
+    _scannedCloseProduct.value = null
   }
 
   fun setCurrentRoute(route: String) {
@@ -239,6 +246,7 @@ class NexoViewModel(
       when (currentRoute) {
         "sales" -> addToSaleCart(product)
         "inventory" -> _scannedInventoryProduct.value = product
+        "shift_close" -> _scannedCloseProduct.value = product
       }
     } else {
       notify("Código $code no encontrado")

@@ -185,6 +185,7 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
   val workShifts by viewModel.workShifts.collectAsStateWithLifecycle()
   val printerMac by viewModel.ticketPrinterMac.collectAsStateWithLifecycle()
   val scannedInventoryProduct by viewModel.scannedInventoryProduct.collectAsStateWithLifecycle()
+  val scannedCloseProduct by viewModel.scannedCloseProduct.collectAsStateWithLifecycle()
 
   val snackbarHostState = remember { SnackbarHostState() }
   var readOnlyBypassExpiredGate by remember { mutableStateOf(false) }
@@ -402,6 +403,7 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
                     onSaveProduct = viewModel::saveProduct,
                     onRecordMovement = viewModel::recordInventoryMovement,
                     onAdjustStock = viewModel::adjustStock,
+                    onScanResult = viewModel::handleHardwareScan,
                     onVerifyAdminPassword = viewModel::verifyAdminPassword,
                   )
                 }
@@ -488,6 +490,9 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
                     isBusy = isBusy,
                     activeShift = activeShift,
                     workShifts = workShifts,
+                    scannedProduct = scannedCloseProduct,
+                    onClearScannedProduct = viewModel::clearScannedCloseProduct,
+                    onScanResult = viewModel::handleHardwareScan,
                     onBack = { navController.popBackStack() },
                     onCloseShift = viewModel::closeShift,
                     onPrintTicket = viewModel::printShiftTicket,

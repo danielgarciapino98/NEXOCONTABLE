@@ -48,8 +48,10 @@ import com.example.core.Formatters
 import com.example.core.TicketPrinter
 import com.example.data.local.CashMovementType
 import com.example.data.local.PaymentMethod
+import com.example.data.local.ProductEntity
 import com.example.data.local.WorkShiftEntity
 import com.example.ui.NexoAppState
+import com.example.ui.components.BarcodeScannerDialog
 import com.example.ui.components.ClearTextButton
 import com.example.ui.theme.LocalNexoColors
 import org.json.JSONArray
@@ -62,6 +64,9 @@ fun ShiftCloseScreen(
   isBusy: Boolean,
   activeShift: WorkShiftEntity?,
   workShifts: List<WorkShiftEntity>,
+  scannedProduct: androidx.compose.runtime.State<ProductEntity?>? = null,
+  onClearScannedProduct: () -> Unit = {},
+  onScanResult: (String) -> Unit = {},
   onBack: () -> Unit,
   onCloseShift: (Long, Long, String, String, () -> Unit) -> Unit,
   onPrintTicket: (Long) -> Unit,
@@ -77,6 +82,7 @@ fun ShiftCloseScreen(
   var useBillCounter by remember { mutableStateOf(false) }
   var productSearch by remember { mutableStateOf("") }
   var showPreview by remember { mutableStateOf(false) }
+  var showCameraScanner by remember { mutableStateOf(false) }
   var closedShiftId by remember { mutableStateOf<Long?>(null) }
   val counts = remember { mutableStateMapOf<Long, Int>() }
   val physicalCounts = remember { mutableStateMapOf<Long, String>() }
@@ -122,8 +128,6 @@ fun ShiftCloseScreen(
   } else {
     cashCents
   }
-  val diff = (counted + transferCents) - expected
-
   val stockDiffs = state.products.mapNotNull { p ->
     val typed = physicalCounts[p.id] ?: Formatters.formatQuantity(p.stock)
     val real = Formatters.parseQuantity(typed) ?: return@mapNotNull null
@@ -133,6 +137,7 @@ fun ShiftCloseScreen(
   val missingUnits = stockDiffs.filter { it.second < 0 }.sumOf { -it.second }
   val excessUnits = stockDiffs.filter { it.second > 0 }.sumOf { it.second }
   val stockValueCents = stockDiffs.sumOf { (it.second * it.first.costPriceCents.toDouble()).toLong() }
+  val diff = (counted + transferCents) - expected + stockValueCents
 
   Scaffold(
     topBar = {
@@ -225,9 +230,14 @@ fun ShiftCloseScreen(
             modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
           )
           Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { runCatching { focusRequester.requestFocus() } }) { Text("Buscar con pistola") }
+            OutlinedButton(onClick = { showCameraScanner = true }) { Text("Escanear con cámara") }
             OutlinedButton(onClick = { productSearch = "" }) { Text("Ver todos") }
           }
+          Text(
+            text = "La pistola lectora funciona directamente: al leer un código se muestra el producto.",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
           val q = productSearch.trim().lowercase()
           state.products.filter { p ->
             q.isEmpty() || p.code.lowercase().contains(q) || p.name.lowercase().contains(q)
@@ -313,6 +323,50 @@ fun ShiftCloseScreen(
       dismissButton = {
         TextButton(onClick = { onSharePdf(id); showPreview = false }) { Text("Compartir PDF") }
       },
+    )
+  }
+
+  if (showCameraScanner) {
+    BarcodeScannerDialog(
+      title = "Escanear producto para contar",
+      onDismiss = { showCameraScanner = false },
+      onCodeScanned = { code ->
+        showCameraScanner = false
+        onScanResult(code)
+      },
+    )
+  }
+
+  val scanned = scannedProduct?.value
+  if (scanned != null) {
+    var qtyInput by remember(scanned.id) { mutableStateOf(Formatters.formatQuantity(scanned.stock)) }
+    AlertDialog(
+      onDismissRequest = onClearScannedProduct,
+      title = { Text("Producto leído") },
+      text = {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          Text("${scanned.code} • ${scanned.name}", style = MaterialTheme.typography.titleSmall)
+          Text("Existencia teórica: ${Formatters.formatQuantity(scanned.stock)}", style = MaterialTheme.typography.bodySmall)
+          OutlinedTextField(
+            value = qtyInput,
+            onValueChange = { qtyInput = it },
+            label = { Text("Cantidad física contada") },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+          )
+        }
+      },
+      confirmButton = {
+        TextButton(onClick = {
+          val qty = Formatters.parseQuantity(qtyInput)
+          if (qty != null && qty >= 0.0) {
+            physicalCounts[scanned.id] = qty.toString()
+            onClearScannedProduct()
+          }
+        }) { Text("Guardar conteo") }
+      },
+      dismissButton = { TextButton(onClick = onClearScannedProduct) { Text("Cancelar") } },
     )
   }
 }

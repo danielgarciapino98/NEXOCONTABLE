@@ -114,8 +114,10 @@ class TicketPrinter(private val macAddress: String?) {
       out.write(byteArrayOf(0x1B, 0x61, 0x00)) // ESC a 0 - alinear izquierda
       val cp437 = Charset.forName("CP437")
       lines.forEach { line ->
-        out.write(line.toByteArray(cp437))
+        out.write(line.take(32).toByteArray(cp437))
         out.write(0x0A)
+        out.flush()
+        Thread.sleep(20L)
       }
       out.write(byteArrayOf(0x1B, 0x64, 0x02)) // ESC d 2 - avanzar 2 líneas
       out.write(byteArrayOf(0x1D, 0x56, 0x42, 0x00)) // GS V B - corte parcial

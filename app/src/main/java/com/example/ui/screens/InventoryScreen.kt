@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import android.net.Uri
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -81,6 +82,7 @@ fun InventoryScreen(
   scannedProduct: ProductEntity? = null,
   onClearScannedProduct: () -> Unit = {},
   onAdjustStock: (Long, Double, String, String, () -> Unit) -> Unit = { _, _, _, _, _ -> },
+  onScanResult: (String) -> Unit = {},
   onCreateTempCameraUri: () -> Pair<Uri, File>? = { null },
   onSaveProductImageUri: (Uri, (String) -> Unit) -> Unit = { _, _ -> },
   onSaveProductImageFile: (File, (String) -> Unit) -> Unit = { _, _ -> },
@@ -118,7 +120,6 @@ fun InventoryScreen(
   var selectedTab by remember { mutableIntStateOf(0) }
   var searchQuery by remember { mutableStateOf("") }
   val searchFocusRequester = remember { FocusRequester() }
-  LaunchedEffect(Unit) { runCatching { searchFocusRequester.requestFocus() } }
   var selectedCategory by remember { mutableStateOf("Todas") }
   var lowStockOnly by remember(initialLowStockOnly) { mutableStateOf(initialLowStockOnly) }
 
@@ -309,6 +310,11 @@ fun InventoryScreen(
               val isLow = product.stock <= product.minStock
               val isNegative = product.stock < 0.0
               Card(
+                modifier = Modifier.fillMaxWidth().clickable {
+                  showCreateDialog = false
+                  prefillCodeForNew = ""
+                  editingProduct = product
+                },
                 shape = MaterialTheme.shapes.medium,
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 border = BorderStroke(
@@ -388,6 +394,8 @@ fun InventoryScreen(
                         text = "Costo: ${Formatters.formatMoney(product.costPriceCents, sym)}  •  Venta: ${Formatters.formatMoney(product.salePriceCents, sym)}",
                         style = MaterialTheme.typography.bodySmall,
                         fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                       )
                       Text(
                         text = "Mínimo: ${Formatters.formatQuantity(product.minStock)}" +
@@ -398,10 +406,10 @@ fun InventoryScreen(
                     }
                     if (canWrite) {
                       Row {
-                        IconButton(onClick = { movementTargetProduct = product }) {
+                        IconButton(onClick = { movementTargetProduct = product }, modifier = Modifier.size(44.dp)) {
                           Icon(Icons.Outlined.SwapVert, contentDescription = "Entrada o salida")
                         }
-                        IconButton(onClick = { adjustTargetProduct = product }) {
+                        IconButton(onClick = { adjustTargetProduct = product }, modifier = Modifier.size(44.dp)) {
                           Icon(Icons.Outlined.FactCheck, contentDescription = "Ajustar existencias con motivo")
                         }
                         IconButton(
@@ -410,7 +418,7 @@ fun InventoryScreen(
                             prefillCodeForNew = ""
                             editingProduct = product
                           },
-                          modifier = Modifier.testTag("edit_product_${product.id}"),
+                          modifier = Modifier.size(44.dp).testTag("edit_product_${product.id}"),
                         ) {
                           Icon(Icons.Outlined.Edit, contentDescription = "Editar producto")
                         }
@@ -491,7 +499,7 @@ fun InventoryScreen(
       onDismiss = { showSearchScanner = false },
       onCodeScanned = { scanned ->
         showSearchScanner = false
-        searchQuery = scanned
+        onScanResult(scanned)
       },
     )
   }
