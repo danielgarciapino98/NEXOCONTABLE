@@ -968,6 +968,34 @@ class NexoViewModel(
     }
   }
 
+  fun saveShiftPdfToUri(context: Context, uri: Uri, shiftId: Long) {
+    viewModelScope.launch {
+      _isBusy.value = true
+      try {
+        val shift = repository.getShift(shiftId) ?: return@launch
+        val sym = appState.value.config?.currencySymbol ?: "CUP "
+        val lines = listOf(
+          "Turno #${shift.id}",
+          "Abierto: ${Formatters.formatDateTime(shift.openedAt, appState.value.config?.dateFormatPattern ?: "dd/MM/yyyy")}",
+          "Esperado: ${Formatters.formatMoney(shift.expectedCashCents ?: 0L, sym)}",
+          "Contado: ${Formatters.formatMoney(shift.countedCashCents ?: 0L, sym)}",
+          "Diferencia: ${Formatters.formatMoney(shift.differenceCents ?: 0L, sym)}",
+        )
+        val file = pdfGenerator.generateSimplePdf("Cierre de turno ${shift.id}", lines)
+        withContext(Dispatchers.IO) {
+          context.contentResolver.openOutputStream(uri)?.use { out ->
+            file.inputStream().use { it.copyTo(out) }
+          } ?: error("No se pudo abrir la ubicación elegida")
+        }
+        notify("PDF del turno guardado")
+      } catch (e: Exception) {
+        notify("No se pudo guardar el PDF: ${e.message}")
+      } finally {
+        _isBusy.value = false
+      }
+    }
+  }
+
   fun shareShiftPdf(shiftId: Long) {
     viewModelScope.launch {
       _isBusy.value = true

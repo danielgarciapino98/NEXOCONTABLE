@@ -2,7 +2,8 @@ package com.example.ui.screens
 
 import android.net.Uri
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -73,6 +74,7 @@ import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalNexoColors
 import java.io.File
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun InventoryScreen(
   state: NexoAppState,
@@ -129,6 +131,7 @@ fun InventoryScreen(
   var prefillCodeForNew by remember { mutableStateOf("") }
   var movementTargetProduct by remember { mutableStateOf<ProductEntity?>(null) }
   var adjustTargetProduct by remember { mutableStateOf<ProductEntity?>(null) }
+  var menuProduct by remember { mutableStateOf<ProductEntity?>(null) }
   var showSearchScanner by remember { mutableStateOf(false) }
   var hideScannedDialog by remember { mutableStateOf(false) }
   LaunchedEffect(scannedProduct) {
@@ -311,11 +314,10 @@ fun InventoryScreen(
               val isLow = product.stock <= product.minStock
               val isNegative = product.stock < 0.0
               Card(
-                modifier = Modifier.fillMaxWidth().clickable {
-                  showCreateDialog = false
-                  prefillCodeForNew = ""
-                  editingProduct = product
-                },
+                modifier = Modifier.fillMaxWidth().combinedClickable(
+                  onClick = {},
+                  onLongClick = { menuProduct = product },
+                ),
                 shape = MaterialTheme.shapes.medium,
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 border = BorderStroke(
@@ -412,16 +414,6 @@ fun InventoryScreen(
                         }
                         IconButton(onClick = { adjustTargetProduct = product }, modifier = Modifier.size(44.dp)) {
                           Icon(Icons.Outlined.FactCheck, contentDescription = "Ajustar existencias con motivo")
-                        }
-                        IconButton(
-                          onClick = {
-                            showCreateDialog = false
-                            prefillCodeForNew = ""
-                            editingProduct = product
-                          },
-                          modifier = Modifier.size(44.dp).testTag("edit_product_${product.id}"),
-                        ) {
-                          Icon(Icons.Outlined.Edit, contentDescription = "Editar producto")
                         }
                       }
                     }
@@ -638,6 +630,34 @@ fun InventoryScreen(
         }) { Text("Guardar ajuste") }
       },
       dismissButton = { TextButton(onClick = { adjustTargetProduct = null }) { Text("Cancelar") } },
+    )
+  }
+
+  menuProduct?.let { p ->
+    AlertDialog(
+      onDismissRequest = { menuProduct = null },
+      title = { Text(p.name) },
+      text = { Text("Mantén presionado para abrir este menú. Elige una acción:") },
+      confirmButton = {
+        TextButton(onClick = {
+          showCreateDialog = false
+          prefillCodeForNew = ""
+          editingProduct = p
+          menuProduct = null
+        }) { Text("Editar") }
+      },
+      dismissButton = {
+        TextButton(onClick = {
+          movementTargetProduct = p
+          menuProduct = null
+        }) { Text("Movimientos") }
+      },
+      neutralButton = {
+        TextButton(onClick = {
+          adjustTargetProduct = p
+          menuProduct = null
+        }) { Text("Ajustar") }
+      },
     )
   }
 }

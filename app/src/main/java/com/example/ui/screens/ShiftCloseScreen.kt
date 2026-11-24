@@ -1,5 +1,9 @@
 package com.example.ui.screens
 
+import android.content.Context
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -73,12 +77,14 @@ fun ShiftCloseScreen(
     dateMs: Long, method: PaymentMethod, notes: String, onDone: () -> Unit,
   ) -> Unit = { _, _, _, _, _, _, _ -> },
   onAdjustStock: (Long, Double, String, String, () -> Unit) -> Unit = { _, _, _, _, _ -> },
+  onDownloadPdf: (Context, Uri, Long) -> Unit = { _, _, _ -> },
   onBack: () -> Unit,
   onCloseShift: (Long, Long, String, String, () -> Unit) -> Unit,
   onPrintTicket: (Long) -> Unit,
   onSharePdf: (Long) -> Unit,
 ) {
   val nexo = LocalNexoColors.current
+  val context = androidx.compose.ui.platform.LocalContext.current
   val sym = state.config?.currencySymbol ?: "CUP "
   val df = state.config?.dateFormatPattern ?: "dd/MM/yyyy"
 
@@ -90,6 +96,11 @@ fun ShiftCloseScreen(
   var showPreview by remember { mutableStateOf(false) }
   var showCameraScanner by remember { mutableStateOf(false) }
   var showExpenseDialog by remember { mutableStateOf(false) }
+  val downloadLauncher = rememberLauncherForActivityResult(
+    ActivityResultContracts.CreateDocument("application/pdf"),
+  ) { uri ->
+    if (uri != null && closedShiftId != null) onDownloadPdf(context, uri, closedShiftId!!)
+  }
   var showAdjustDialog by remember { mutableStateOf(false) }
   var closedShiftId by remember { mutableStateOf<Long?>(null) }
   val counts = remember { mutableStateMapOf<Long, Int>() }
@@ -336,15 +347,22 @@ fun ShiftCloseScreen(
             text = if (closed != null) TicketPrinter.shiftPreview(closed, sym, df) else "Cierre guardado correctamente.",
             style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
           )
-          Text("Elige imprimir el ticket o compartir el PDF.")
+          Text("Elige qué hacer con el cierre del turno.")
+          Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            OutlinedButton(onClick = { onPrintTicket(id); showPreview = false }, modifier = Modifier.weight(1f)) {
+              Text("Imprimir")
+            }
+            OutlinedButton(onClick = { downloadLauncher.launch("turno_$id.pdf"); showPreview = false }, modifier = Modifier.weight(1f)) {
+              Text("Descargar")
+            }
+            OutlinedButton(onClick = { onSharePdf(id); showPreview = false }, modifier = Modifier.weight(1f)) {
+              Text("Compartir")
+            }
+          }
         }
       },
-      confirmButton = {
-        TextButton(onClick = { onPrintTicket(id); showPreview = false }) { Text("Imprimir ticket") }
-      },
-      dismissButton = {
-        TextButton(onClick = { onSharePdf(id); showPreview = false }) { Text("Compartir PDF") }
-      },
+      confirmButton = {},
+      dismissButton = {},
     )
   }
 
@@ -439,7 +457,7 @@ fun ShiftCloseScreen(
       text = {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
           Text("Producto: ${selectedProduct?.name ?: "—"}", style = MaterialTheme.typography.bodySmall)
-          OutlinedTextField(value = qtyInput, onValueChange = { qtyInput = it }, label = { Text("Nueva existencia real") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.fillMaxWidth())
+          OutlinedTextField(value = qtyInput, onValueChange = { qtyInput = it }, label = { Text("Cantidad a quitar") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.fillMaxWidth())
           Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             listOf("MERMA", "DETERIORO", "RETIRO_DUENO", "ERROR_CONTEO").forEach { r ->
               OutlinedButton(onClick = { reason = r }) { Text(r) }
@@ -452,8 +470,8 @@ fun ShiftCloseScreen(
         TextButton(onClick = {
           val p = selectedProduct
           val qty = Formatters.parseQuantity(qtyInput)
-          if (p != null && qty != null && qty >= 0.0) {
-            onAdjustStock(p.id, qty, reason, note) { showAdjustDialog = false }
+          if (p != null && qty != null && qty > 0.0 && qty <= p.stock + 0.0001) {
+            onAdjustStock(p.id, p.stock - qty, reason, note) { showAdjustDialog = false }
           }
         }) { Text("Guardar baja") }
       },

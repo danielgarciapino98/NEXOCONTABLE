@@ -495,6 +495,7 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
                     onScanResult = viewModel::handleHardwareScan,
                     onRecordExpense = viewModel::recordExpense,
                     onAdjustStock = viewModel::adjustStock,
+                    onDownloadPdf = viewModel::saveShiftPdfToUri,
                     onBack = { navController.popBackStack() },
                     onCloseShift = viewModel::closeShift,
                     onPrintTicket = viewModel::printShiftTicket,

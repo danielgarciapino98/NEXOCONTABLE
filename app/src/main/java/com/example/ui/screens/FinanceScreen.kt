@@ -179,16 +179,20 @@ private fun UnifiedFinanceScreen(
       Card(shape = MaterialTheme.shapes.medium, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), border = BorderStroke(1.dp, nexo.cardBorder)) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
           Text("Entrada de mercancías", style = MaterialTheme.typography.titleMedium)
-          if (canWrite) {
-            Button(onClick = { showNewPurchase = true }, enabled = !isBusy, modifier = Modifier.fillMaxWidth()) {
-              Text("Nueva entrada de mercancía")
-            }
-          }
           if (state.purchases.isEmpty()) {
             Text("Sin entradas registradas.", style = MaterialTheme.typography.bodySmall)
           } else {
             state.purchases.take(3).forEach { p ->
               Text("${p.purchase.invoiceNumber} • ${p.purchase.supplierName} • ${Formatters.formatMoney(p.purchase.totalCents, sym)}", style = MaterialTheme.typography.labelSmall)
+            }
+          }
+          if (canWrite) {
+            Button(
+              onClick = { showNewPurchase = true },
+              enabled = !isBusy,
+              modifier = Modifier.fillMaxWidth().height(44.dp),
+            ) {
+              Text("capital+")
             }
           }
         }
