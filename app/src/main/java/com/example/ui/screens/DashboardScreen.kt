@@ -644,18 +644,17 @@ fun DashboardScreen(
     val expected = shift.openingCashCents + salesCash + manualIn - expensesCash - manualOut
     val denoms = state.cashDenominations.filter { it.currencyCode.equals(config.currencyCode, ignoreCase = true) }.ifEmpty { state.cashDenominations }
     val counts = remember { mutableStateMapOf<Long, Int>() }
+    var closeNotes by remember { mutableStateOf("") }
+    var useBillCounter by remember { mutableStateOf(false) }
+    var manualCashInput by remember { mutableStateOf("0") }
+    val physicalCounts = remember { mutableStateMapOf<Long, String>() }
+    val manualCashCents = Formatters.parseMoneyToCents(manualCashInput) ?: 0L
     val counted = if (useBillCounter) {
       denoms.sumOf { it.valueCents * (counts[it.id] ?: 0).toLong() }
     } else {
       manualCashCents
     }
     val diff = counted - expected
-    var closeNotes by remember { mutableStateOf("") }
-    var useBillCounter by remember { mutableStateOf(false) }
-    var manualCashInput by remember { mutableStateOf("0") }
-    val physicalCounts = remember { mutableStateMapOf<Long, String>() }
-
-    val manualCashCents = Formatters.parseMoneyToCents(manualCashInput) ?: 0L
 
     AlertDialog(
       onDismissRequest = { showCloseShift = false },
