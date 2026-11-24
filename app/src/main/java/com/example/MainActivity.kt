@@ -158,6 +158,7 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
   val activeShift by viewModel.activeShift.collectAsStateWithLifecycle()
   val workShifts by viewModel.workShifts.collectAsStateWithLifecycle()
   val printerMac by viewModel.ticketPrinterMac.collectAsStateWithLifecycle()
+  val scannedInventoryProduct by viewModel.scannedInventoryProduct.collectAsStateWithLifecycle()
 
   val snackbarHostState = remember { SnackbarHostState() }
   var readOnlyBypassExpiredGate by remember { mutableStateOf(false) }
@@ -369,6 +370,8 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
                     initialLowStockOnly = inventoryLowStockFilter,
                     externalNewProductCode = externalNewProductCode,
                     onClearExternalNewProductCode = { externalNewProductCode = null },
+                    scannedProduct = scannedInventoryProduct,
+                    onClearScannedProduct = viewModel::clearScannedInventoryProduct,
                     onCreateTempCameraUri = viewModel::createTempCameraUri,
                     onSaveProductImageUri = viewModel::saveProductImageFromUri,
                     onSaveProductImageFile = viewModel::saveProductImageFromFile,

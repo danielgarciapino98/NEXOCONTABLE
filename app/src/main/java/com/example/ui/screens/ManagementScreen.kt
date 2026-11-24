@@ -849,7 +849,19 @@ private fun SettingsTab(
           OutlinedButton(onClick = { onSelectPrinter(null) {} }, modifier = Modifier.fillMaxWidth()) {
             Text("Desvincular impresora")
           }
-          Button(onClick = onPrintTestTicket, modifier = Modifier.fillMaxWidth(), enabled = !isBusy) {
+          Button(
+            onClick = {
+              if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
+              ) {
+                btPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
+              } else {
+                onPrintTestTicket()
+              }
+            },
+            modifier = Modifier.fillMaxWidth(),
+            enabled = !isBusy,
+          ) {
             Text("Imprimir ticket de prueba")
           }
         }

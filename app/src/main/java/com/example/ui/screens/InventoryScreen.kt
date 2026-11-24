@@ -23,7 +23,9 @@ import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.SwapVert
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
@@ -71,6 +73,8 @@ fun InventoryScreen(
   initialLowStockOnly: Boolean,
   externalNewProductCode: String? = null,
   onClearExternalNewProductCode: () -> Unit = {},
+  scannedProduct: ProductEntity? = null,
+  onClearScannedProduct: () -> Unit = {},
   onCreateTempCameraUri: () -> Pair<Uri, File>? = { null },
   onSaveProductImageUri: (Uri, (String) -> Unit) -> Unit = { _, _ -> },
   onSaveProductImageFile: (File, (String) -> Unit) -> Unit = { _, _ -> },
@@ -519,6 +523,32 @@ fun InventoryScreen(
         }
       },
       onVerifyAdminPassword = onVerifyAdminPassword,
+    )
+  }
+
+  scannedProduct?.let { product ->
+    AlertDialog(
+      onDismissRequest = onClearScannedProduct,
+      title = { Text("Producto leído") },
+      text = {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+          Text("${product.code} • ${product.name}", style = MaterialTheme.typography.titleSmall)
+          Text("Existencias: ${Formatters.formatQuantity(product.stock)}", style = MaterialTheme.typography.bodySmall)
+          Text("Costo: ${Formatters.formatMoney(product.costPriceCents, sym)} • Venta: ${Formatters.formatMoney(product.salePriceCents, sym)}", style = MaterialTheme.typography.bodySmall)
+        }
+      },
+      confirmButton = {
+        TextButton(onClick = {
+          editingProduct = product
+          onClearScannedProduct()
+        }) { Text("Editar") }
+      },
+      dismissButton = {
+        TextButton(onClick = {
+          movementTargetProduct = product
+          onClearScannedProduct()
+        }) { Text("Ajustar existencias") }
+      },
     )
   }
 }

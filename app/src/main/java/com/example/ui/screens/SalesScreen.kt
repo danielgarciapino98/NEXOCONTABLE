@@ -1,6 +1,12 @@
 package com.example.ui.screens
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -100,6 +106,11 @@ fun SalesScreen(
   val df = state.config?.dateFormatPattern ?: "dd/MM/yyyy"
   val canWrite = state.licenseStatus.canWrite
   val context = LocalContext.current
+  val bluetoothPermissionLauncher = rememberLauncherForActivityResult(
+    ActivityResultContracts.RequestPermission(),
+  ) { granted ->
+    if (!granted) onMessage("Permiso de Bluetooth no concedido. No se puede imprimir el ticket.")
+  }
 
   var selectedTab by remember { mutableIntStateOf(0) }
   var productSearch by remember { mutableStateOf("") }
@@ -482,7 +493,15 @@ fun SalesScreen(
       onDismiss = onDismissReceipt,
       onSharePdf = { onShareReceiptPdf(sale) },
       onPrintPdf = { onPrintReceiptPdf(context, sale) },
-      onPrintTicket = { onPrintTicket(sale) },
+      onPrintTicket = {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+          ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
+        ) {
+          bluetoothPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
+        } else {
+          onPrintTicket(sale)
+        }
+      },
     )
   }
 

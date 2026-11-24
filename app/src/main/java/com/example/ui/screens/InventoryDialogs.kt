@@ -55,6 +55,7 @@ import com.example.data.local.MovementType
 import com.example.data.local.ProductEntity
 import com.example.ui.components.AdminAuthDialog
 import com.example.ui.components.BarcodeScannerDialog
+import com.example.ui.components.ClearTextButton
 import com.example.ui.components.ProductThumbnail
 import kotlinx.coroutines.launch
 import java.io.File
@@ -213,11 +214,14 @@ fun ProductFormDialog(
           onValueChange = { code = it; errorText = null },
           label = { Text("Código / SKU / Barras") },
           trailingIcon = {
-            IconButton(
-              onClick = { showBarcodeScanner = true },
-              modifier = Modifier.testTag("product_scan_code_button"),
-            ) {
-              Icon(Icons.Outlined.QrCodeScanner, contentDescription = "Escanear código de barras")
+            Row(verticalAlignment = Alignment.CenterVertically) {
+              ClearTextButton(value = code, onClear = { code = ""; errorText = null })
+              IconButton(
+                onClick = { showBarcodeScanner = true },
+                modifier = Modifier.testTag("product_scan_code_button"),
+              ) {
+                Icon(Icons.Outlined.QrCodeScanner, contentDescription = "Escanear código de barras")
+              }
             }
           },
           singleLine = true,
@@ -227,6 +231,7 @@ fun ProductFormDialog(
           value = name,
           onValueChange = { name = it; errorText = null },
           label = { Text("Nombre del producto") },
+          trailingIcon = { ClearTextButton(value = name, onClear = { name = ""; errorText = null }) },
           singleLine = true,
           modifier = Modifier.fillMaxWidth().testTag("product_name_input"),
         )
