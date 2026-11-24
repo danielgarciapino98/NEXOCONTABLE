@@ -692,7 +692,7 @@ fun DashboardScreen(
             .filter { it.shiftId == shift.id && it.paymentChannel != PaymentMethod.CASH.label }
             .sumOf { if (it.isIncome) it.amountCents else -it.amountCents }
           Text("Transferencias del turno: ${Formatters.formatMoney(salesTransfer + transferMovements, sym)}", style = MaterialTheme.typography.bodySmall)
-          Text("Gastos del turno: ${Formatters.formatMoney(expenses.sumOf { it.amountCents }, sym)} • Efectivo: ${Formatters.formatMoney(expensesCash, sym)}", style = MaterialTheme.typography.bodySmall)
+          Text("Gastos del turno: ${Formatters.formatMoney(shiftExpenses.sumOf { it.amountCents }, sym)} • Efectivo: ${Formatters.formatMoney(expensesCash, sym)}", style = MaterialTheme.typography.bodySmall)
           Text(
             text = "DIFERENCIA EFECTIVO: ${if (diff == 0L) "Cuadrado" else if (diff > 0L) "Sobrante ${Formatters.formatMoney(diff, sym)}" else "Faltante ${Formatters.formatMoney(diff, sym)}"}",
             color = if (diff < 0L) nexo.loss else nexo.profit,

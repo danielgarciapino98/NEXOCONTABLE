@@ -222,7 +222,7 @@ class NexoRepository(
       it.isIncome && it.paymentChannel != PaymentMethod.CASH.label
     }.sumOf { it.amountCents }
     val writeOffCents = movementDao.getAll().filter { mv ->
-      mv.timestamp in shift.openedAt..now && mv.quantityDelta < 0.0 &&
+      mv.timestamp in shift.openedAt..System.currentTimeMillis() && mv.quantityDelta < 0.0 &&
         mv.type in setOf(MovementType.ADJUSTMENT, MovementType.LOSS, MovementType.DAMAGED)
     }.sumOf { mv -> (-mv.quantityDelta * mv.unitCostCents.toDouble()).toLong() }
 
