@@ -682,7 +682,10 @@ fun DashboardScreen(
       onDismissRequest = { showCloseShift = false },
       title = { Text("Cerrar turno #${shift.id}") },
       text = {
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(
+          modifier = Modifier.verticalScroll(rememberScrollState()),
+          verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
           Text("Ventas efectivo: ${Formatters.formatMoney(salesCash, sym)}", style = MaterialTheme.typography.bodySmall)
           Text("Ventas transferencia: ${Formatters.formatMoney(salesTransfer, sym)}", style = MaterialTheme.typography.bodySmall)
           Text("Gastos efectivo: ${Formatters.formatMoney(expensesCash, sym)}", style = MaterialTheme.typography.bodySmall)
@@ -743,7 +746,7 @@ fun DashboardScreen(
           }
 
           HorizontalDivider()
-          Box(modifier = Modifier.fillMaxWidth().height(320.dp).verticalScroll(rememberScrollState())) {
+          Box(modifier = Modifier.fillMaxWidth().height(200.dp).verticalScroll(rememberScrollState())) {
           Text("Conteo físico de mercancía", style = MaterialTheme.typography.titleSmall)
           OutlinedTextField(
             value = productSearch,
@@ -754,13 +757,18 @@ fun DashboardScreen(
             singleLine = true,
             modifier = Modifier.fillMaxWidth().focusRequester(countFocusRequester),
           )
-          OutlinedButton(onClick = { runCatching { countFocusRequester.requestFocus() } }) {
-            Text("Buscar con pistola")
+          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { runCatching { countFocusRequester.requestFocus() } }) {
+              Text("Buscar con pistola")
+            }
+            OutlinedButton(onClick = { productSearch = "" }) {
+              Text("Ver todos")
+            }
           }
           val qSearch = productSearch.trim().lowercase()
           val productsToCount = state.products.filter { p ->
             qSearch.isEmpty() || p.code.lowercase().contains(qSearch) || p.name.lowercase().contains(qSearch)
-          }.take(30)
+          }.take(10)
           productsToCount.forEach { p ->
             val typed = physicalCounts[p.id] ?: Formatters.formatQuantity(p.stock)
             val real = Formatters.parseQuantity(typed) ?: p.stock

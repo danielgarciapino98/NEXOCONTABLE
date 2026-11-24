@@ -927,8 +927,9 @@ class NexoViewModel(
       _isBusy.value = true
       try {
         val mac = repository.getTicketPrinterMac()
-        TicketPrinter(mac).printSale(sale, config)
-          .onSuccess { notify("Ticket enviado a la impresora") }
+        val lines = TicketPrinter.salePreview(sale, config).lines()
+        TicketPrinter(mac).printText(lines)
+          .onSuccess { notify("Ticket de venta enviado a la impresora") }
           .onFailure { notify("No se pudo imprimir: ${it.message}") }
       } finally {
         _isBusy.value = false
