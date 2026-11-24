@@ -65,7 +65,7 @@ fun ShiftCloseScreen(
   isBusy: Boolean,
   activeShift: WorkShiftEntity?,
   workShifts: List<WorkShiftEntity>,
-  scannedProduct: androidx.compose.runtime.State<ProductEntity?>? = null,
+  scannedProduct: ProductEntity? = null,
   onClearScannedProduct: () -> Unit = {},
   onScanResult: (String) -> Unit = {},
   onRecordExpense: (
@@ -359,7 +359,7 @@ fun ShiftCloseScreen(
     )
   }
 
-  val scanned = scannedProduct?.value
+  val scanned = scannedProduct
   if (scanned != null) {
     var qtyInput by remember(scanned.id) { mutableStateOf(Formatters.formatQuantity(scanned.stock)) }
     AlertDialog(
