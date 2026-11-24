@@ -633,11 +633,20 @@ fun InventoryScreen(
     )
   }
 
-  menuProduct?.let { p ->
+  if (menuProduct != null) {
+    val p = menuProduct!!
     AlertDialog(
       onDismissRequest = { menuProduct = null },
       title = { Text(p.name) },
-      text = { Text("Mantén presionado para abrir este menú. Elige una acción:") },
+      text = {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+          Text("Elige una acción:")
+          TextButton(onClick = {
+            adjustTargetProduct = p
+            menuProduct = null
+          }) { Text("Ajustar") }
+        }
+      },
       confirmButton = {
         TextButton(onClick = {
           showCreateDialog = false
@@ -651,12 +660,6 @@ fun InventoryScreen(
           movementTargetProduct = p
           menuProduct = null
         }) { Text("Movimientos") }
-      },
-      neutralButton = {
-        TextButton(onClick = {
-          adjustTargetProduct = p
-          menuProduct = null
-        }) { Text("Ajustar") }
       },
     )
   }

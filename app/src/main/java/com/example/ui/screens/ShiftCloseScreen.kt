@@ -96,13 +96,13 @@ fun ShiftCloseScreen(
   var showPreview by remember { mutableStateOf(false) }
   var showCameraScanner by remember { mutableStateOf(false) }
   var showExpenseDialog by remember { mutableStateOf(false) }
+  var showAdjustDialog by remember { mutableStateOf(false) }
+  var closedShiftId by remember { mutableStateOf<Long?>(null) }
   val downloadLauncher = rememberLauncherForActivityResult(
     ActivityResultContracts.CreateDocument("application/pdf"),
   ) { uri ->
     if (uri != null && closedShiftId != null) onDownloadPdf(context, uri, closedShiftId!!)
   }
-  var showAdjustDialog by remember { mutableStateOf(false) }
-  var closedShiftId by remember { mutableStateOf<Long?>(null) }
   val counts = remember { mutableStateMapOf<Long, Int>() }
   val physicalCounts = remember { mutableStateMapOf<Long, String>() }
   val focusRequester = remember { FocusRequester() }
