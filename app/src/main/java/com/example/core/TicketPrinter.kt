@@ -8,6 +8,7 @@ import com.example.data.local.SaleWithItems
 import com.example.data.local.WorkShiftEntity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import java.io.OutputStream
 import java.nio.charset.Charset
 import java.util.UUID
@@ -97,7 +98,7 @@ class TicketPrinter(private val macAddress: String?) {
     }
   }
 
-  private fun send(lines: List<String>) {
+  private suspend fun send(lines: List<String>) {
     val address = macAddress?.takeIf { it.isNotBlank() }
       ?: throw IllegalStateException("Configura una impresora en Ajustes.")
     val adapter = BluetoothAdapter.getDefaultAdapter()
@@ -106,13 +107,13 @@ class TicketPrinter(private val macAddress: String?) {
     val socket: BluetoothSocket = device.createRfcommSocketToServiceRecord(SPP_UUID)
     try {
       adapter.cancelDiscovery()
-      socket.connect()
+      withTimeout(5_000L) { socket.connect() }
       val out: OutputStream = socket.outputStream
       out.write(byteArrayOf(0x1B, 0x40)) // ESC @ init
       out.write(byteArrayOf(0x1B, 0x4D, 0x00)) // ESC M 0 - fuente A
       out.write(byteArrayOf(0x1D, 0x21, 0x00)) // GS ! 0 - tamaño normal
       out.write(byteArrayOf(0x1B, 0x61, 0x00)) // ESC a 0 - alinear izquierda
-      val cp437 = Charset.forName("CP437")
+      val cp437 = runCatching { Charset.forName("CP437") }.getOrDefault(Charsets.ISO_8859_1)
       lines.forEach { line ->
         out.write(line.take(32).toByteArray(cp437))
         out.write(0x0A)

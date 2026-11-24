@@ -77,6 +77,7 @@ fun ShiftCloseScreen(
     dateMs: Long, method: PaymentMethod, notes: String, onDone: () -> Unit,
   ) -> Unit = { _, _, _, _, _, _, _ -> },
   onAdjustStock: (Long, Double, String, String, () -> Unit) -> Unit = { _, _, _, _, _ -> },
+  onRecordWriteOff: (Long, Long, Double, String, String, () -> Unit) -> Unit = { _, _, _, _, _, _ -> },
   onDownloadPdf: (Context, Uri, Long) -> Unit = { _, _, _ -> },
   onBack: () -> Unit,
   onCloseShift: (Long, Long, String, String, Long, () -> Unit) -> Unit,
@@ -494,7 +495,7 @@ fun ShiftCloseScreen(
           val p = selectedProduct
           val qty = Formatters.parseQuantity(qtyInput)
           if (p != null && qty != null && qty > 0.0 && qty <= p.stock + 0.0001) {
-            onAdjustStock(p.id, p.stock - qty, reason, note) { showAdjustDialog = false }
+            onRecordWriteOff(shift.id, p.id, qty, reason, note) { showAdjustDialog = false }
           }
         }) { Text("Guardar baja") }
       },

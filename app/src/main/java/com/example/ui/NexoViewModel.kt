@@ -500,6 +500,46 @@ class NexoViewModel(
     }
   }
 
+  /** Baja/merma registrada dentro de un turno, vinculada al cierre. */
+  fun recordShiftWriteOff(
+    shiftId: Long,
+    productId: Long,
+    quantity: Double,
+    reason: String,
+    note: String,
+    onDone: () -> Unit,
+  ) {
+    if (_isBusy.value) return
+    val product = appState.value.products.firstOrNull { it.id == productId } ?: return
+    if (quantity <= 0.0 || quantity > product.stock + 0.0001) {
+      notify("Cantidad de baja inválida")
+      return
+    }
+    val user = (appState.value.authState as? AuthGateState.Authenticated)?.username ?: "admin"
+    viewModelScope.launch {
+      _isBusy.value = true
+      try {
+        repository.recordInventoryMovement(
+          productId = productId,
+          type = MovementType.LOSS,
+          quantity = quantity,
+          reason = "$reason${if (note.isBlank()) "" else " - ${note.trim()}"}",
+          performedBy = user,
+          unitCostCents = product.costPriceCents,
+          referenceType = "CUADRE_TURNO",
+          referenceId = shiftId,
+        ).onSuccess {
+          notify("Baja registrada y descontada del inventario")
+          onDone()
+        }.onFailure {
+          notify(it.message ?: "No se pudo registrar la baja")
+        }
+      } finally {
+        _isBusy.value = false
+      }
+    }
+  }
+
   fun recordInventoryMovement(
     productId: Long,
     type: MovementType,

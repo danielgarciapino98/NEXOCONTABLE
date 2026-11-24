@@ -174,15 +174,16 @@ class NexoRepository(
     val cfg = configDao.getConfig()
     // El saldo inicial se registra una sola vez al configurar el negocio; aquí solo se toma como fondo del turno.
     val effectiveOpening = if (openingCashCents == 0L) cfg?.initialCashBalanceCents ?: 0L else openingCashCents
-    val id = workShiftDao.insert(
-      WorkShiftEntity(
-        openedAt = now,
-        username = username,
-        openingCashCents = effectiveOpening,
-        notes = notes.trim(),
+    db.withTransaction {
+      workShiftDao.insert(
+        WorkShiftEntity(
+          openedAt = now,
+          username = username,
+          openingCashCents = effectiveOpening,
+          notes = notes.trim(),
+        )
       )
-    )
-    id
+    }
   }
 
   suspend fun closeShift(
@@ -215,6 +216,9 @@ class NexoRepository(
       it.isIncome && it.paymentChannel != PaymentMethod.CASH.label
     }.sumOf { it.amountCents }
     val difference = countedCashCents + transfersIn - expected + stockDifferenceCents
+    val writeOffCents = movementDao.getAll().filter {
+      it.referenceType == "CUADRE_TURNO" && it.referenceId == shiftId
+    }.sumOf { (-it.quantityDelta * it.unitCostCents.toDouble()).toLong() }
 
     val summary = JSONObject().apply {
       put("salesCashCents", salesCash)
@@ -229,42 +233,45 @@ class NexoRepository(
       put("transfersCents", transfersIn)
       put("purchasePaymentsCents", purchasePaymentsCash)
       put("stockDifferenceCents", stockDifferenceCents)
+      put("writeOffCents", writeOffCents)
       put("differenceCents", difference)
     }.toString()
 
     val now = System.currentTimeMillis()
-    workShiftDao.update(
-      shift.copy(
-        closedAt = now,
-        expectedCashCents = expected,
-        countedCashCents = countedCashCents,
-        differenceCents = difference,
-        notes = if (notes.isBlank()) shift.notes else "${shift.notes} ${notes.trim()}".trim(),
-        summaryJson = summary,
-        denominationBreakdownJson = breakdownJson,
+    db.withTransaction {
+      workShiftDao.update(
+        shift.copy(
+          closedAt = now,
+          expectedCashCents = expected,
+          countedCashCents = countedCashCents,
+          differenceCents = difference,
+          notes = if (notes.isBlank()) shift.notes else "${shift.notes} ${notes.trim()}".trim(),
+          summaryJson = summary,
+          denominationBreakdownJson = breakdownJson,
+        )
       )
-    )
-    cashAuditDao.insert(
-      CashAuditEntity(
-        auditDate = now,
-        openingBalanceCents = shift.openingCashCents,
-        cashSalesCents = salesCash,
-        transferSalesCents = salesTransfer,
-        transfermovilSalesCents = 0L,
-        otherPaymentSalesCents = 0L,
-        otherInflowsCents = manualIn,
-        expensesCents = expensesCash,
-        purchasePaymentsCents = purchasePaymentsCash,
-        otherOutflowsCents = manualOut,
-        expectedCashCents = expected,
-        countedCashCents = countedCashCents,
-        differenceCents = difference,
-        denominationBreakdownJson = breakdownJson,
-        notes = notes.trim(),
-        performedBy = username,
-        createdAt = now,
+      cashAuditDao.insert(
+        CashAuditEntity(
+          auditDate = now,
+          openingBalanceCents = shift.openingCashCents,
+          cashSalesCents = salesCash,
+          transferSalesCents = salesTransfer,
+          transfermovilSalesCents = 0L,
+          otherPaymentSalesCents = 0L,
+          otherInflowsCents = manualIn,
+          expensesCents = expensesCash,
+          purchasePaymentsCents = purchasePaymentsCash,
+          otherOutflowsCents = manualOut,
+          expectedCashCents = expected,
+          countedCashCents = countedCashCents,
+          differenceCents = difference,
+          denominationBreakdownJson = breakdownJson,
+          notes = notes.trim(),
+          performedBy = username,
+          createdAt = now,
+        )
       )
-    )
+    }
     shiftId
   }
 
@@ -665,6 +672,8 @@ class NexoRepository(
     allowNegativeAuthorized: Boolean = false,
     unitCostCents: Long? = null,
     timestamp: Long? = null,
+    referenceType: String? = null,
+    referenceId: Long? = null,
   ): Result<Unit> = runCatching {
     ensureWriteLicenseAllowed()
     ensureShiftOpen()
@@ -724,7 +733,8 @@ class NexoRepository(
           newStock = newStock,
           unitCostCents = effectiveCost,
           reason = finalReason,
-          referenceType = "MANUAL",
+          referenceType = referenceType ?: "MANUAL",
+          referenceId = referenceId,
           performedBy = performedBy,
           timestamp = now,
         )
@@ -851,7 +861,7 @@ class NexoRepository(
         movementDao.insert(mv.copy(referenceId = newSaleId, reason = "Venta $receiptNum"))
       }
 
-      if (totalCents > 0L) {
+      if (totalCents > 0L && paymentMethod != PaymentMethod.CREDIT && paymentMethod != PaymentMethod.OWNER) {
         cashDao.insert(
           CashMovementEntity(
             type = CashMovementType.SALE_INCOME,
@@ -1354,7 +1364,7 @@ class NexoRepository(
         otherExitsQty = otherExits,
         salesAndExits = exits,
         adjustments = adjustments,
-        expectedStock = p.stock,
+        expectedStock = initial + entries - exits + adjustments,
         actualStock = p.stock,
       )
     }

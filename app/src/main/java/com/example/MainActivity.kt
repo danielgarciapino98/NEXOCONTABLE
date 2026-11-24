@@ -251,6 +251,7 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
         val currentDestination = backStackEntry?.destination
         val isAuditsRoute = currentDestination?.route == NexoRoutes.AUDITS
         LaunchedEffect(currentDestination?.route) {
+          scanBuffer.setLength(0)
           viewModel.setCurrentRoute(currentDestination?.route ?: NexoRoutes.DASHBOARD)
         }
 
@@ -498,6 +499,7 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
                     onScanResult = viewModel::handleHardwareScan,
                     onRecordExpense = viewModel::recordExpense,
                     onAdjustStock = viewModel::adjustStock,
+                    onRecordWriteOff = viewModel::recordShiftWriteOff,
                     onDownloadPdf = viewModel::saveShiftPdfToUri,
                     onBack = { navController.popBackStack() },
                     onCloseShift = viewModel::closeShift,
