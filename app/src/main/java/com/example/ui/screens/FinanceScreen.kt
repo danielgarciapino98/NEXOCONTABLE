@@ -120,54 +120,135 @@ fun FinanceScreen(
   onVerifyAdminPassword: suspend (String) -> Boolean,
   onOpenAudits: (initialTab: Int) -> Unit = {},
 ) {
-  var selectedTab by remember { mutableIntStateOf(0) }
-  Column(modifier = Modifier.fillMaxSize()) {
-    TabRow(selectedTabIndex = selectedTab) {
-      Tab(
-        selected = selectedTab == 0,
-        onClick = { selectedTab = 0 },
-        text = { Text("Entrada de inventario") },
-        modifier = Modifier.testTag("finance_tab_purchases"),
-      )
-      Tab(
-        selected = selectedTab == 1,
-        onClick = { selectedTab = 1 },
-        text = { Text("Gastos") },
-        modifier = Modifier.testTag("finance_tab_expenses"),
-      )
-      Tab(
-        selected = selectedTab == 2,
-        onClick = { selectedTab = 2 },
-        text = { Text("Caja") },
-        modifier = Modifier.testTag("finance_tab_cash"),
-      )
+  UnifiedFinanceScreen(
+    state = state,
+    purchaseCart = purchaseCart,
+    isBusy = isBusy,
+    onAddToPurchaseCart = onAddToPurchaseCart,
+    onRemoveFromPurchaseCart = onRemoveFromPurchaseCart,
+    onConfirmPurchase = onConfirmPurchase,
+    onCreateProduct = onCreateProduct,
+    onRecordExpense = onRecordExpense,
+    onOpenAudits = onOpenAudits,
+  )
+}
+
+@Composable
+private fun UnifiedFinanceScreen(
+  state: NexoAppState,
+  purchaseCart: List<PurchaseCartEntry>,
+  isBusy: Boolean,
+  onAddToPurchaseCart: (ProductEntity, Double, Long) -> Unit,
+  onRemoveFromPurchaseCart: (Long) -> Unit,
+  onConfirmPurchase: (String, Long, PaymentMethod, String, () -> Unit) -> Unit,
+  onCreateProduct: (
+    code: String, name: String, description: String, category: String,
+    costPriceCents: Long, salePriceCents: Long, initialStock: Double, minStock: Double,
+    onCreated: (ProductEntity) -> Unit,
+  ) -> Unit,
+  onRecordExpense: (
+    category: ExpenseCategory, concept: String, amountCents: Long,
+    dateMs: Long, method: PaymentMethod, notes: String, onDone: () -> Unit,
+  ) -> Unit,
+  onOpenAudits: (Int) -> Unit,
+) {
+  val nexo = LocalNexoColors.current
+  val sym = state.config?.currencySymbol ?: "CUP "
+  val df = state.config?.dateFormatPattern ?: "dd/MM/yyyy"
+  val canWrite = state.licenseStatus.canWrite
+  var showNewPurchase by remember { mutableStateOf(false) }
+  var showNewExpense by remember { mutableStateOf(false) }
+
+  LazyColumn(
+    modifier = Modifier.fillMaxSize().testTag("finance_unified_list"),
+    contentPadding = PaddingValues(16.dp),
+    verticalArrangement = Arrangement.spacedBy(12.dp),
+  ) {
+    item {
+      Card(shape = MaterialTheme.shapes.medium, colors = CardDefaults.cardColors(containerColor = nexo.navy)) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+          Text("Resumen de caja", style = MaterialTheme.typography.titleMedium, color = Color.White)
+          Text("Efectivo: ${Formatters.formatMoney(state.cashSummary.physicalCashBalanceCents, sym)}", style = MaterialTheme.typography.bodySmall, color = Color.White)
+          Text("Bancos/Transfermóvil: ${Formatters.formatMoney(state.cashSummary.bankTransferBalanceCents, sym)}", style = MaterialTheme.typography.bodySmall, color = Color(0xFFCBD5E1))
+          Text("Total disponible: ${Formatters.formatMoney(state.cashSummary.availableBalanceCents, sym)}", style = MaterialTheme.typography.bodySmall, color = Color(0xFFCBD5E1))
+        }
+      }
     }
 
-    when (selectedTab) {
-      0 -> PurchasesTab(
-        state = state,
-        purchaseCart = purchaseCart,
-        isBusy = isBusy,
-        onAddToPurchaseCart = onAddToPurchaseCart,
-        onRemoveFromPurchaseCart = onRemoveFromPurchaseCart,
-        onConfirmPurchase = onConfirmPurchase,
-        onMarkPurchasePaid = onMarkPurchasePaid,
-        onCreateProduct = onCreateProduct,
-      )
-      1 -> ExpensesTab(
-        state = state,
-        isBusy = isBusy,
-        onRecordExpense = onRecordExpense,
-      )
-      2 -> CashTab(
-        state = state,
-        isBusy = isBusy,
-        onRecordManualCash = onRecordManualCash,
-        onUpdateOpeningCash = onUpdateOpeningCash,
-        onVerifyAdminPassword = onVerifyAdminPassword,
-        onOpenAudits = onOpenAudits,
-      )
+    item {
+      Card(shape = MaterialTheme.shapes.medium, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), border = BorderStroke(1.dp, nexo.cardBorder)) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          Text("Entrada de mercancías", style = MaterialTheme.typography.titleMedium)
+          if (canWrite) {
+            Button(onClick = { showNewPurchase = true }, enabled = !isBusy, modifier = Modifier.fillMaxWidth()) {
+              Text("Nueva entrada de mercancía")
+            }
+          }
+          if (state.purchases.isEmpty()) {
+            Text("Sin entradas registradas.", style = MaterialTheme.typography.bodySmall)
+          } else {
+            state.purchases.take(3).forEach { p ->
+              Text("${p.purchase.invoiceNumber} • ${p.purchase.supplierName} • ${Formatters.formatMoney(p.purchase.totalCents, sym)}", style = MaterialTheme.typography.labelSmall)
+            }
+          }
+        }
+      }
     }
+
+    item {
+      Card(shape = MaterialTheme.shapes.medium, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), border = BorderStroke(1.dp, nexo.cardBorder)) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          Text("Gastos", style = MaterialTheme.typography.titleMedium)
+          if (canWrite) {
+            Button(onClick = { showNewExpense = true }, enabled = !isBusy, modifier = Modifier.fillMaxWidth()) {
+              Text("Registrar gasto")
+            }
+          }
+          state.expenses.take(3).forEach { e ->
+            Text("${Formatters.formatDate(e.expenseDate, df)} • ${e.concept} • ${Formatters.formatMoney(e.amountCents, sym)}", style = MaterialTheme.typography.labelSmall)
+          }
+        }
+      }
+    }
+
+    item {
+      Card(shape = MaterialTheme.shapes.medium, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), border = BorderStroke(1.dp, nexo.cardBorder)) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          Text("Cuentas, cuadres y cierre", style = MaterialTheme.typography.titleMedium)
+          OutlinedButton(onClick = { onOpenAudits(2) }, modifier = Modifier.fillMaxWidth()) { Text("Cuentas bancarias y QR") }
+          OutlinedButton(onClick = { onOpenAudits(0) }, modifier = Modifier.fillMaxWidth()) { Text("Cuadre y cierre de turno") }
+        }
+      }
+    }
+  }
+
+  if (showNewPurchase) {
+    NewPurchaseDialog(
+      products = state.products,
+      cart = purchaseCart,
+      currencySymbol = sym,
+      dateFormat = df,
+      isBusy = isBusy,
+      onAddLine = onAddToPurchaseCart,
+      onRemoveLine = onRemoveFromPurchaseCart,
+      onDismiss = { showNewPurchase = false },
+      onCreateProduct = onCreateProduct,
+      onConfirm = { supplier, dateMs, method, notes ->
+        onConfirmPurchase(supplier, dateMs, method, notes) { showNewPurchase = false }
+      },
+    )
+  }
+
+  if (showNewExpense) {
+    NewExpenseDialog(
+      currencySymbol = sym,
+      dateFormat = df,
+      isBusy = isBusy,
+      onDismiss = { showNewExpense = false },
+      onConfirm = { category, concept, amount, dateMs, method, notes ->
+        onRecordExpense(category, concept, amount, dateMs, method, notes) { showNewExpense = false }
+      },
+    )
   }
 }
 
