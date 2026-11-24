@@ -186,6 +186,7 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
   val printerMac by viewModel.ticketPrinterMac.collectAsStateWithLifecycle()
   val scannedInventoryProduct by viewModel.scannedInventoryProduct.collectAsStateWithLifecycle()
   val scannedCloseProduct by viewModel.scannedCloseProduct.collectAsStateWithLifecycle()
+  val scannedProductCode by viewModel.scannedProductCode.collectAsStateWithLifecycle()
 
   val snackbarHostState = remember { SnackbarHostState() }
   var readOnlyBypassExpiredGate by remember { mutableStateOf(false) }
@@ -413,6 +414,8 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
                     state = state,
                     purchaseCart = purchaseCart,
                     isBusy = isBusy,
+                    scannedProductCode = scannedProductCode,
+                    onClearScannedProductCode = viewModel::clearScannedProductCode,
                     onAddToPurchaseCart = viewModel::addToPurchaseCart,
                     onRemoveFromPurchaseCart = viewModel::removeFromPurchaseCart,
                     onConfirmPurchase = viewModel::confirmPurchase,

@@ -78,6 +78,7 @@ import com.example.data.local.WorkShiftEntity
 import com.example.ui.NexoAppState
 import com.example.ui.PurchaseCartEntry
 import com.example.ui.components.AdminAuthDialog
+import com.example.ui.components.BarcodeScannerDialog
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.StatusPill
 import com.example.ui.theme.LocalNexoColors
@@ -91,6 +92,8 @@ fun FinanceScreen(
   state: NexoAppState,
   purchaseCart: List<PurchaseCartEntry>,
   isBusy: Boolean,
+  scannedProductCode: String? = null,
+  onClearScannedProductCode: () -> Unit = {},
   onAddToPurchaseCart: (ProductEntity, Double, Long) -> Unit,
   onRemoveFromPurchaseCart: (Long) -> Unit,
   onConfirmPurchase: (supplier: String, dateMs: Long, method: PaymentMethod, notes: String, onDone: () -> Unit) -> Unit,
@@ -124,6 +127,8 @@ fun FinanceScreen(
     state = state,
     purchaseCart = purchaseCart,
     isBusy = isBusy,
+    scannedProductCode = scannedProductCode,
+    onClearScannedProductCode = onClearScannedProductCode,
     onAddToPurchaseCart = onAddToPurchaseCart,
     onRemoveFromPurchaseCart = onRemoveFromPurchaseCart,
     onConfirmPurchase = onConfirmPurchase,
@@ -138,6 +143,8 @@ private fun UnifiedFinanceScreen(
   state: NexoAppState,
   purchaseCart: List<PurchaseCartEntry>,
   isBusy: Boolean,
+  scannedProductCode: String?,
+  onClearScannedProductCode: () -> Unit,
   onAddToPurchaseCart: (ProductEntity, Double, Long) -> Unit,
   onRemoveFromPurchaseCart: (Long) -> Unit,
   onConfirmPurchase: (String, Long, PaymentMethod, String, () -> Unit) -> Unit,
@@ -192,7 +199,7 @@ private fun UnifiedFinanceScreen(
               enabled = !isBusy,
               modifier = Modifier.fillMaxWidth().height(44.dp),
             ) {
-              Text("capital+")
+              Text("Nueva entrada")
             }
           }
         }
@@ -232,6 +239,8 @@ private fun UnifiedFinanceScreen(
       currencySymbol = sym,
       dateFormat = df,
       isBusy = isBusy,
+      scannedProductCode = scannedProductCode,
+      onClearScannedProductCode = onClearScannedProductCode,
       onAddLine = onAddToPurchaseCart,
       onRemoveLine = onRemoveFromPurchaseCart,
       onDismiss = { showNewPurchase = false },
@@ -445,6 +454,8 @@ private fun NewPurchaseDialog(
   currencySymbol: String,
   dateFormat: String,
   isBusy: Boolean,
+  scannedProductCode: String? = null,
+  onClearScannedProductCode: () -> Unit = {},
   onAddLine: (ProductEntity, Double, Long) -> Unit,
   onRemoveLine: (Long) -> Unit,
   onDismiss: () -> Unit,
@@ -641,9 +652,16 @@ private fun NewPurchaseDialog(
         }
 
         Text("Forma de pago:", style = MaterialTheme.typography.labelMedium)
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-          listOf(PaymentMethod.CASH, PaymentMethod.TRANSFER, PaymentMethod.OWNER).forEach { m ->
-            FilterChip(selected = selectedMethod == m, onClick = { selectedMethod = m }, label = { Text(m.label) })
+        Row(
+          modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          listOf(
+            PaymentMethod.CASH to "Efectivo",
+            PaymentMethod.TRANSFER to "Transferencia",
+            PaymentMethod.OWNER to "capital+",
+          ).forEach { (method, label) ->
+            FilterChip(selected = selectedMethod == method, onClick = { selectedMethod = method }, label = { Text(label) })
           }
         }
 
@@ -698,6 +716,8 @@ private fun NewPurchaseDialog(
     CreateProductForEntryDialog(
       currencySymbol = currencySymbol,
       isBusy = isBusy,
+      scannedCode = scannedProductCode,
+      onClearScannedCode = onClearScannedProductCode,
       onDismiss = { showCreateProduct = false },
       onCreate = { code, name, unit, cost, price, stock, minStock ->
         onCreateProduct(code, name, "Unidad: $unit", "General", cost, price, stock, minStock) { product ->
@@ -714,6 +734,8 @@ private fun NewPurchaseDialog(
 private fun CreateProductForEntryDialog(
   currencySymbol: String,
   isBusy: Boolean,
+  scannedCode: String? = null,
+  onClearScannedCode: () -> Unit = {},
   onDismiss: () -> Unit,
   onCreate: (
     code: String,
@@ -726,6 +748,12 @@ private fun CreateProductForEntryDialog(
   ) -> Unit,
 ) {
   var code by remember { mutableStateOf("") }
+  LaunchedEffect(scannedCode) {
+    if (!scannedCode.isNullOrBlank()) {
+      code = scannedCode
+      onClearScannedCode()
+    }
+  }
   var name by remember { mutableStateOf("") }
   var unit by remember { mutableStateOf("Unidad") }
   var costInput by remember { mutableStateOf("0") }
@@ -733,6 +761,7 @@ private fun CreateProductForEntryDialog(
   var stockInput by remember { mutableStateOf("0") }
   var minInput by remember { mutableStateOf("0") }
   var error by remember { mutableStateOf<String?>(null) }
+  var showBarcodeScanner by remember { mutableStateOf(false) }
 
   AlertDialog(
     onDismissRequest = onDismiss,
@@ -743,7 +772,28 @@ private fun CreateProductForEntryDialog(
         verticalArrangement = Arrangement.spacedBy(8.dp),
       ) {
         OutlinedTextField(value = name, onValueChange = { name = it; error = null }, label = { Text("Nombre") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-        OutlinedTextField(value = code, onValueChange = { code = it; error = null }, label = { Text("Código de barras o manual") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(
+          value = code,
+          onValueChange = { code = it; error = null },
+          label = { Text("Código de barras o manual") },
+          trailingIcon = {
+            IconButton(onClick = { showBarcodeScanner = true }) {
+              Icon(Icons.Outlined.QrCodeScanner, contentDescription = "Escanear con cámara")
+            }
+          },
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth(),
+        )
+        if (showBarcodeScanner) {
+          BarcodeScannerDialog(
+            title = "Escanear código del producto",
+            onDismiss = { showBarcodeScanner = false },
+            onCodeScanned = { value ->
+              code = value
+              showBarcodeScanner = false
+            },
+          )
+        }
         OutlinedTextField(value = unit, onValueChange = { unit = it }, label = { Text("Unidad de medida") }, singleLine = true, modifier = Modifier.fillMaxWidth())
         OutlinedTextField(value = costInput, onValueChange = { costInput = it; error = null }, label = { Text("Costo de compra") }, prefix = { Text(currencySymbol) }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.fillMaxWidth())
         OutlinedTextField(value = priceInput, onValueChange = { priceInput = it; error = null }, label = { Text("Precio de venta") }, prefix = { Text(currencySymbol) }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.fillMaxWidth())

@@ -97,6 +97,7 @@ fun ShiftCloseScreen(
   var showCameraScanner by remember { mutableStateOf(false) }
   var showExpenseDialog by remember { mutableStateOf(false) }
   var showAdjustDialog by remember { mutableStateOf(false) }
+  var showAllProducts by remember { mutableStateOf(false) }
   var closedShiftId by remember { mutableStateOf<Long?>(null) }
   val downloadLauncher = rememberLauncherForActivityResult(
     ActivityResultContracts.CreateDocument("application/pdf"),
@@ -105,7 +106,43 @@ fun ShiftCloseScreen(
   }
   val counts = remember { mutableStateMapOf<Long, Int>() }
   val physicalCounts = remember { mutableStateMapOf<Long, String>() }
+  val writeOffCounts = remember { mutableStateMapOf<Long, String>() }
+
+  fun setFinal(p: ProductEntity, value: Double) {
+    physicalCounts[p.id] = value.toString()
+    writeOffCounts[p.id] = (p.stock - value).coerceAtLeast(0.0).toString()
+  }
+
+  fun setWriteOff(p: ProductEntity, value: Double) {
+    writeOffCounts[p.id] = value.toString()
+    physicalCounts[p.id] = (p.stock - value).coerceAtLeast(0.0).toString()
+  }
   val focusRequester = remember { FocusRequester() }
+
+  if (showPreview && closedShiftId != null) {
+    val id = closedShiftId!!
+    val closed = workShifts.firstOrNull { it.id == id }
+    AlertDialog(
+      onDismissRequest = { showPreview = false },
+      title = { Text("Turno cerrado #$id") },
+      text = {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          Text(
+            text = if (closed != null) TicketPrinter.shiftPreview(closed, sym, df) else "Cierre guardado correctamente.",
+            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+          )
+          Text("Elige qué hacer con el cierre del turno.")
+          Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            OutlinedButton(onClick = { onPrintTicket(id); showPreview = false }, modifier = Modifier.weight(1f)) { Text("Imprimir") }
+            OutlinedButton(onClick = { downloadLauncher.launch("turno_$id.pdf"); showPreview = false }, modifier = Modifier.weight(1f)) { Text("Descargar") }
+            OutlinedButton(onClick = { onSharePdf(id); showPreview = false }, modifier = Modifier.weight(1f)) { Text("Compartir") }
+          }
+        }
+      },
+      confirmButton = {},
+      dismissButton = {},
+    )
+  }
 
   if (activeShift == null) {
     Scaffold(topBar = {
@@ -264,7 +301,9 @@ fun ShiftCloseScreen(
           )
           Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = { showCameraScanner = true }) { Text("Escanear con cámara") }
-            OutlinedButton(onClick = { productSearch = "" }) { Text("Ver todos") }
+            OutlinedButton(onClick = { showAllProducts = !showAllProducts }) {
+              Text(if (showAllProducts) "Ver menos" else "Ver todos")
+            }
           }
           Text(
             text = "La pistola lectora funciona directamente: al leer un código se muestra el producto.",
@@ -274,26 +313,41 @@ fun ShiftCloseScreen(
           val q = productSearch.trim().lowercase()
           state.products.filter { p ->
             q.isEmpty() || p.code.lowercase().contains(q) || p.name.lowercase().contains(q)
-          }.take(10).forEach { p ->
-            val typed = physicalCounts[p.id] ?: Formatters.formatQuantity(p.stock)
-            val real = Formatters.parseQuantity(typed) ?: p.stock
+          }.take(if (showAllProducts) 500 else 10).forEach { p ->
+            val finalText = physicalCounts[p.id] ?: Formatters.formatQuantity(p.stock)
+            val bajasText = writeOffCounts[p.id] ?: "0"
+            val real = Formatters.parseQuantity(finalText) ?: p.stock
             val d = real - p.stock
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
               Column(modifier = Modifier.weight(1f)) {
                 Text("${p.code} ${p.name}", style = MaterialTheme.typography.labelSmall)
                 Text(
-                  text = "Teórico: ${Formatters.formatQuantity(p.stock)} • Dif: ${Formatters.formatQuantity(d)}",
+                  text = "Esperado: ${Formatters.formatQuantity(p.stock)} • Dif: ${Formatters.formatQuantity(d)}",
                   style = MaterialTheme.typography.labelSmall,
                   color = if (d < 0) nexo.loss else if (d > 0) nexo.mediumBlue else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
               }
               OutlinedTextField(
-                value = typed,
-                onValueChange = { physicalCounts[p.id] = it },
-                label = { Text("Físico") },
+                value = bajasText,
+                onValueChange = { raw ->
+                  val v = Formatters.parseQuantity(raw)
+                  if (v != null && v >= 0.0) setWriteOff(p, v)
+                },
+                label = { Text("Bajas") },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                 singleLine = true,
-                modifier = Modifier.width(90.dp),
+                modifier = Modifier.width(78.dp),
+              )
+              OutlinedTextField(
+                value = finalText,
+                onValueChange = { raw ->
+                  val v = Formatters.parseQuantity(raw)
+                  if (v != null && v >= 0.0) setFinal(p, v)
+                },
+                label = { Text("Final") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                singleLine = true,
+                modifier = Modifier.width(78.dp),
               )
             }
           }
@@ -333,37 +387,6 @@ fun ShiftCloseScreen(
 
       Spacer(Modifier.height(16.dp))
     }
-  }
-
-  if (showPreview && closedShiftId != null) {
-    val id = closedShiftId!!
-    val closed = workShifts.firstOrNull { it.id == id }
-    AlertDialog(
-      onDismissRequest = { showPreview = false },
-      title = { Text("Turno cerrado #$id") },
-      text = {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-          Text(
-            text = if (closed != null) TicketPrinter.shiftPreview(closed, sym, df) else "Cierre guardado correctamente.",
-            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-          )
-          Text("Elige qué hacer con el cierre del turno.")
-          Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            OutlinedButton(onClick = { onPrintTicket(id); showPreview = false }, modifier = Modifier.weight(1f)) {
-              Text("Imprimir")
-            }
-            OutlinedButton(onClick = { downloadLauncher.launch("turno_$id.pdf"); showPreview = false }, modifier = Modifier.weight(1f)) {
-              Text("Descargar")
-            }
-            OutlinedButton(onClick = { onSharePdf(id); showPreview = false }, modifier = Modifier.weight(1f)) {
-              Text("Compartir")
-            }
-          }
-        }
-      },
-      confirmButton = {},
-      dismissButton = {},
-    )
   }
 
   if (showCameraScanner) {

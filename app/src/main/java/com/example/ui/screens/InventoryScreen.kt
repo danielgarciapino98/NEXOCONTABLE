@@ -407,16 +407,6 @@ fun InventoryScreen(
                         color = if (isOutOfStock) nexo.loss else MaterialTheme.colorScheme.onSurfaceVariant,
                       )
                     }
-                    if (canWrite) {
-                      Row {
-                        IconButton(onClick = { movementTargetProduct = product }, modifier = Modifier.size(44.dp)) {
-                          Icon(Icons.Outlined.SwapVert, contentDescription = "Entrada o salida")
-                        }
-                        IconButton(onClick = { adjustTargetProduct = product }, modifier = Modifier.size(44.dp)) {
-                          Icon(Icons.Outlined.FactCheck, contentDescription = "Ajustar existencias con motivo")
-                        }
-                      }
-                    }
                   }
                 }
               }
@@ -639,28 +629,26 @@ fun InventoryScreen(
       onDismissRequest = { menuProduct = null },
       title = { Text(p.name) },
       text = {
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
           Text("Elige una acción:")
-          TextButton(onClick = {
+          Button(onClick = {
+            showCreateDialog = false
+            prefillCodeForNew = ""
+            editingProduct = p
+            menuProduct = null
+          }, modifier = Modifier.fillMaxWidth()) { Text("Editar") }
+          Button(onClick = {
+            movementTargetProduct = p
+            menuProduct = null
+          }, modifier = Modifier.fillMaxWidth()) { Text("Movimientos") }
+          Button(onClick = {
             adjustTargetProduct = p
             menuProduct = null
-          }) { Text("Ajustar") }
+          }, modifier = Modifier.fillMaxWidth()) { Text("Ajustar") }
         }
       },
-      confirmButton = {
-        TextButton(onClick = {
-          showCreateDialog = false
-          prefillCodeForNew = ""
-          editingProduct = p
-          menuProduct = null
-        }) { Text("Editar") }
-      },
-      dismissButton = {
-        TextButton(onClick = {
-          movementTargetProduct = p
-          menuProduct = null
-        }) { Text("Movimientos") }
-      },
+      confirmButton = {},
+      dismissButton = {},
     )
   }
 }
