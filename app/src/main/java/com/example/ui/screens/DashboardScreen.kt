@@ -50,6 +50,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -68,6 +70,7 @@ import com.example.ui.AuthGateState
 import com.example.ui.NexoAppState
 import com.example.ui.components.BarChartDatum
 import com.example.ui.components.DonutSegment
+import com.example.ui.components.ClearTextButton
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.KpiCard
 import com.example.ui.components.LicenseStatusBanner
@@ -650,6 +653,9 @@ fun DashboardScreen(
     var useBillCounter by remember { mutableStateOf(false) }
     var manualCashInput by remember { mutableStateOf("0") }
     var transferInput by remember { mutableStateOf("0") }
+    var productSearch by remember { mutableStateOf("") }
+    val countFocusRequester = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { countFocusRequester.requestFocus() } }
     val physicalCounts = remember { mutableStateMapOf<Long, String>() }
     val manualCashCents = Formatters.parseMoneyToCents(manualCashInput) ?: 0L
     val transferDeclared = Formatters.parseMoneyToCents(transferInput) ?: 0L
@@ -659,6 +665,15 @@ fun DashboardScreen(
       manualCashCents
     }
     val diff = (counted + transferDeclared) - expected
+    val stockDiffs = state.products.mapNotNull { p ->
+      val typed = physicalCounts[p.id] ?: Formatters.formatQuantity(p.stock)
+      val real = Formatters.parseQuantity(typed) ?: return@mapNotNull null
+      val delta = real - p.stock
+      if (kotlin.math.abs(delta) < 0.0001) null else p to delta
+    }
+    val missingUnits = stockDiffs.filter { it.second < 0 }.sumOf { -it.second }
+    val excessUnits = stockDiffs.filter { it.second > 0 }.sumOf { it.second }
+    val stockDiffValueCents = stockDiffs.sumOf { (it.second * it.first.costPriceCents).toLong() }
 
     AlertDialog(
       onDismissRequest = { showCloseShift = false },
@@ -715,14 +730,31 @@ fun DashboardScreen(
 
           HorizontalDivider()
           Text("Conteo físico de mercancía", style = MaterialTheme.typography.titleSmall)
-          state.products.take(30).forEach { p ->
+          OutlinedTextField(
+            value = productSearch,
+            onValueChange = { productSearch = it },
+            label = { Text("Buscar producto (código o nombre)") },
+            placeholder = { Text("Puedes usar la pistola o escribir el código") },
+            trailingIcon = { ClearTextButton(value = productSearch, onClear = { productSearch = "" }) },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().focusRequester(countFocusRequester),
+          )
+          val qSearch = productSearch.trim().lowercase()
+          val productsToCount = state.products.filter { p ->
+            qSearch.isEmpty() || p.code.lowercase().contains(qSearch) || p.name.lowercase().contains(qSearch)
+          }.take(30)
+          productsToCount.forEach { p ->
             val typed = physicalCounts[p.id] ?: Formatters.formatQuantity(p.stock)
             val real = Formatters.parseQuantity(typed) ?: p.stock
             val diffStock = real - p.stock
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
               Column(modifier = Modifier.weight(1f)) {
                 Text("${p.code} ${p.name}", style = MaterialTheme.typography.labelSmall)
-                Text("Teórico: ${Formatters.formatQuantity(p.stock)} • Dif: ${Formatters.formatQuantity(diffStock)}", style = MaterialTheme.typography.labelSmall)
+                Text(
+                  text = "Teórico: ${Formatters.formatQuantity(p.stock)} • Dif: ${Formatters.formatQuantity(diffStock)}",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = if (diffStock < 0) nexo.loss else if (diffStock > 0) nexo.mediumBlue else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
               }
               OutlinedTextField(
                 value = typed,
@@ -734,6 +766,16 @@ fun DashboardScreen(
               )
             }
           }
+          Text(
+            text = if (missingUnits <= 0.0 && excessUnits <= 0.0) {
+              "Mercancía cuadrada"
+            } else {
+              "Mercancía: faltan ${Formatters.formatQuantity(missingUnits)} • sobran ${Formatters.formatQuantity(excessUnits)} • valor ${Formatters.formatMoney(stockDiffValueCents, sym)}"
+            },
+            color = if (missingUnits > 0.0) nexo.loss else nexo.profit,
+            style = MaterialTheme.typography.bodySmall,
+            fontWeight = FontWeight.SemiBold,
+          )
           HorizontalDivider()
           Text("Total contado: ${Formatters.formatMoney(counted, sym)}", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
           Text(

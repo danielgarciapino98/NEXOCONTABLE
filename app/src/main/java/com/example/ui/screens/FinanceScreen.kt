@@ -214,9 +214,8 @@ private fun UnifiedFinanceScreen(
     item {
       Card(shape = MaterialTheme.shapes.medium, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), border = BorderStroke(1.dp, nexo.cardBorder)) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-          Text("Cuentas, cuadres y cierre", style = MaterialTheme.typography.titleMedium)
+          Text("Cuentas bancarias y QR", style = MaterialTheme.typography.titleMedium)
           OutlinedButton(onClick = { onOpenAudits(2) }, modifier = Modifier.fillMaxWidth()) { Text("Cuentas bancarias y QR") }
-          OutlinedButton(onClick = { onOpenAudits(0) }, modifier = Modifier.fillMaxWidth()) { Text("Cuadre y cierre de turno") }
         }
       }
     }

@@ -126,6 +126,10 @@ fun InventoryScreen(
   var movementTargetProduct by remember { mutableStateOf<ProductEntity?>(null) }
   var adjustTargetProduct by remember { mutableStateOf<ProductEntity?>(null) }
   var showSearchScanner by remember { mutableStateOf(false) }
+  var hideScannedDialog by remember { mutableStateOf(false) }
+  LaunchedEffect(scannedProduct) {
+    if (scannedProduct != null) hideScannedDialog = false
+  }
 
   LaunchedEffect(externalNewProductCode) {
     if (!externalNewProductCode.isNullOrBlank()) {
@@ -534,7 +538,8 @@ fun InventoryScreen(
     )
   }
 
-  scannedProduct?.let { product ->
+  if (scannedProduct != null && !hideScannedDialog) {
+    val product = scannedProduct!!
     AlertDialog(
       onDismissRequest = onClearScannedProduct,
       title = { Text("Producto leído") },
@@ -546,13 +551,15 @@ fun InventoryScreen(
         }
       },
       confirmButton = {
-        TextButton(onClick = {
+        Button(onClick = {
+          hideScannedDialog = true
           editingProduct = product
           onClearScannedProduct()
-        }) { Text("Editar") }
+        }) { Text("Editar producto") }
       },
       dismissButton = {
         TextButton(onClick = {
+          hideScannedDialog = true
           movementTargetProduct = product
           onClearScannedProduct()
         }) { Text("Ajustar existencias") }

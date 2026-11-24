@@ -1,9 +1,13 @@
 package com.example
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.core.app.ActivityCompat
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -98,6 +102,25 @@ private val NAV_ITEMS = listOf(
 )
 
 class MainActivity : ComponentActivity() {
+  private fun requestAllPermissions() {
+    val permissions = mutableListOf(Manifest.permission.CAMERA)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+      permissions += Manifest.permission.BLUETOOTH_CONNECT
+      permissions += Manifest.permission.BLUETOOTH_SCAN
+      permissions += Manifest.permission.BLUETOOTH_ADVERTISE
+    } else {
+      permissions += Manifest.permission.BLUETOOTH
+      permissions += Manifest.permission.BLUETOOTH_ADMIN
+      permissions += Manifest.permission.ACCESS_FINE_LOCATION
+    }
+    val missing = permissions.filter {
+      androidx.core.content.ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+    }
+    if (missing.isNotEmpty()) {
+      ActivityCompat.requestPermissions(this, missing.toTypedArray(), 1001)
+    }
+  }
+
   private var nexoViewModel: NexoViewModel? = null
   private val scanBuffer = StringBuilder()
   private var scanFirstTime = 0L
@@ -105,6 +128,7 @@ class MainActivity : ComponentActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     enableEdgeToEdge()
+    requestAllPermissions()
     val container = (application as NexoApplication).container
 
     setContent {
