@@ -272,6 +272,8 @@ class NexoRepository(
 
   suspend fun setTicketPrinterMac(mac: String?) = sessionPreferences.setTicketPrinterMac(mac)
 
+  suspend fun getShift(id: Long): WorkShiftEntity? = workShiftDao.getById(id)
+
   suspend fun hasAnyMovements(): Boolean {
     return saleDao.getAllSales().isNotEmpty() ||
       purchaseDao.getAllPurchases().isNotEmpty() ||

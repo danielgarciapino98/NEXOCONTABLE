@@ -315,6 +315,8 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
                     workShifts = workShifts,
                     onOpenShift = viewModel::openShift,
                     onCloseShift = viewModel::closeShift,
+                    onPrintShiftTicket = viewModel::printShiftTicket,
+                    onShareShiftPdf = viewModel::shareShiftPdf,
                     onSelectPeriod = viewModel::setDashboardPeriod,
                     onNavigateToLowStock = {
                       inventoryLowStockFilter = true

@@ -40,6 +40,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateMapOf
@@ -92,6 +93,8 @@ fun DashboardScreen(
   workShifts: List<WorkShiftEntity>,
   onOpenShift: (openingCashCents: Long, notes: String, onDone: () -> Unit) -> Unit,
   onCloseShift: (shiftId: Long, countedCashCents: Long, breakdownJson: String, notes: String, onDone: () -> Unit) -> Unit,
+  onPrintShiftTicket: (Long) -> Unit,
+  onShareShiftPdf: (Long) -> Unit,
   onSelectPeriod: (DashboardPeriod) -> Unit,
   onNavigateToLowStock: () -> Unit,
   onNavigateToReports: () -> Unit,
@@ -641,9 +644,18 @@ fun DashboardScreen(
     val expected = shift.openingCashCents + salesCash + manualIn - expensesCash - manualOut
     val denoms = state.cashDenominations.filter { it.currencyCode.equals(config.currencyCode, ignoreCase = true) }.ifEmpty { state.cashDenominations }
     val counts = remember { mutableStateMapOf<Long, Int>() }
-    val counted = denoms.sumOf { it.valueCents * (counts[it.id] ?: 0).toLong() }
+    val counted = if (useBillCounter) {
+      denoms.sumOf { it.valueCents * (counts[it.id] ?: 0).toLong() }
+    } else {
+      manualCashCents
+    }
     val diff = counted - expected
     var closeNotes by remember { mutableStateOf("") }
+    var useBillCounter by remember { mutableStateOf(false) }
+    var manualCashInput by remember { mutableStateOf("0") }
+    val physicalCounts = remember { mutableStateMapOf<Long, String>() }
+
+    val manualCashCents = Formatters.parseMoneyToCents(manualCashInput) ?: 0L
 
     AlertDialog(
       onDismissRequest = { showCloseShift = false },
@@ -658,19 +670,56 @@ fun DashboardScreen(
           Text("Gastos efectivo: ${Formatters.formatMoney(expensesCash, sym)}", style = MaterialTheme.typography.bodySmall)
           Text("Entradas: ${Formatters.formatMoney(manualIn, sym)} • Salidas: ${Formatters.formatMoney(manualOut, sym)}", style = MaterialTheme.typography.bodySmall)
           Text("Efectivo esperado: ${Formatters.formatMoney(expected, sym)}", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
+          val transferMovements = state.cashMovements
+            .filter { it.shiftId == shift.id && it.paymentChannel != PaymentMethod.CASH.label }
+            .sumOf { if (it.isIncome) it.amountCents else -it.amountCents }
+          Text("Transferencias del turno: ${Formatters.formatMoney(salesTransfer + transferMovements, sym)}", style = MaterialTheme.typography.bodySmall)
           HorizontalDivider()
-          Text("Conteo por denominaciones", style = MaterialTheme.typography.titleSmall)
-          denoms.forEach { d ->
-            val q = counts[d.id] ?: 0
+
+          OutlinedTextField(
+            value = manualCashInput,
+            onValueChange = { manualCashInput = it },
+            label = { Text("Efectivo contado") },
+            prefix = { Text(sym) },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+          )
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Usar contador de billetes", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+            Switch(checked = useBillCounter, onCheckedChange = { useBillCounter = it })
+          }
+          if (useBillCounter) {
+            denoms.forEach { d ->
+              val q = counts[d.id] ?: 0
+              Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(d.label, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                IconButton(onClick = { counts[d.id] = (q - 1).coerceAtLeast(0) }, modifier = Modifier.height(32.dp)) { Text("-") }
+                Text("$q", style = MaterialTheme.typography.bodySmall)
+                IconButton(onClick = { counts[d.id] = q + 1 }, modifier = Modifier.height(32.dp)) { Text("+") }
+              }
+            }
+          }
+
+          HorizontalDivider()
+          Text("Conteo físico de mercancía", style = MaterialTheme.typography.titleSmall)
+          state.products.take(30).forEach { p ->
+            val typed = physicalCounts[p.id] ?: Formatters.formatQuantity(p.stock)
+            val real = Formatters.parseQuantity(typed) ?: p.stock
+            val diffStock = real - p.stock
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-              Text(d.label, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-              IconButton(onClick = { counts[d.id] = (q - 1).coerceAtLeast(0) }, modifier = Modifier.height(32.dp)) {
-                Text("-")
+              Column(modifier = Modifier.weight(1f)) {
+                Text("${p.code} ${p.name}", style = MaterialTheme.typography.labelSmall)
+                Text("Teórico: ${Formatters.formatQuantity(p.stock)} • Dif: ${Formatters.formatQuantity(diffStock)}", style = MaterialTheme.typography.labelSmall)
               }
-              Text("$q", style = MaterialTheme.typography.bodySmall)
-              IconButton(onClick = { counts[d.id] = q + 1 }, modifier = Modifier.height(32.dp)) {
-                Text("+")
-              }
+              OutlinedTextField(
+                value = typed,
+                onValueChange = { physicalCounts[p.id] = it },
+                label = { Text("Físico") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                singleLine = true,
+                modifier = Modifier.width(90.dp),
+              )
             }
           }
           HorizontalDivider()
@@ -688,6 +737,14 @@ fun DashboardScreen(
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
           )
+          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { onPrintShiftTicket(shift.id) }, modifier = Modifier.weight(1f)) {
+              Text("Imprimir ticket")
+            }
+            OutlinedButton(onClick = { onShareShiftPdf(shift.id) }, modifier = Modifier.weight(1f)) {
+              Text("Compartir PDF")
+            }
+          }
         }
       },
       confirmButton = {

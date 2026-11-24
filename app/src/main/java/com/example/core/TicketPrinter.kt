@@ -17,6 +17,10 @@ class TicketPrinter(private val macAddress: String?) {
     private val SPP_UUID: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
   }
 
+  suspend fun printText(lines: List<String>): Result<Unit> = withContext(Dispatchers.IO) {
+    runCatching { send(lines) }
+  }
+
   suspend fun printTest(config: BusinessConfigEntity): Result<Unit> = withContext(Dispatchers.IO) {
     runCatching {
       val lines = listOf(
