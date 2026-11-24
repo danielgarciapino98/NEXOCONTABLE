@@ -371,7 +371,7 @@ private fun PurchasesTab(
 
   pendingPayPurchase?.let { target ->
     var selectedPayMethod by remember(target.id) { mutableStateOf(PaymentMethod.CASH) }
-    val payOptions = listOf(PaymentMethod.CASH, PaymentMethod.TRANSFER)
+    val payOptions = listOf(PaymentMethod.CASH, PaymentMethod.TRANSFER, PaymentMethod.OWNER)
     AlertDialog(
       onDismissRequest = { pendingPayPurchase = null },
       title = { Text("Liquidar Entrada ${target.invoiceNumber}") },
@@ -638,7 +638,7 @@ private fun NewPurchaseDialog(
 
         Text("Forma de pago:", style = MaterialTheme.typography.labelMedium)
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-          listOf(PaymentMethod.CASH, PaymentMethod.TRANSFER).forEach { m ->
+          listOf(PaymentMethod.CASH, PaymentMethod.TRANSFER, PaymentMethod.OWNER).forEach { m ->
             FilterChip(selected = selectedMethod == m, onClick = { selectedMethod = m }, label = { Text(m.label) })
           }
         }

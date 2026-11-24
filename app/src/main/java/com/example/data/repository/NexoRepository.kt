@@ -894,8 +894,8 @@ class NexoRepository(
   ): Result<Long> = runCatching {
     ensureWriteLicenseAllowed()
     ensureShiftOpen()
-    if (paymentMethod != PaymentMethod.CASH && paymentMethod != PaymentMethod.TRANSFER) {
-      throw BusinessRuleException("Las entradas de inventario solo permiten Efectivo o Transferencia.")
+    if (paymentMethod != PaymentMethod.CASH && paymentMethod != PaymentMethod.TRANSFER && paymentMethod != PaymentMethod.OWNER) {
+      throw BusinessRuleException("Las entradas de inventario solo permiten Efectivo, Transferencia o Aporte del dueño.")
     }
     val cleanSupplier = supplierName.trim()
     if (cleanSupplier.isEmpty()) throw BusinessRuleException("Ingresa el nombre del proveedor.")
@@ -993,7 +993,7 @@ class NexoRepository(
         movementDao.insert(mv.copy(referenceId = purchaseId, reason = "Compra $invoiceNum - $cleanSupplier"))
       }
 
-      if (isPaid && totalCents > 0L) {
+      if (isPaid && totalCents > 0L && paymentMethod != PaymentMethod.OWNER) {
         cashDao.insert(
           CashMovementEntity(
             type = CashMovementType.PURCHASE_PAYMENT,
@@ -1016,15 +1016,15 @@ class NexoRepository(
   suspend fun markPurchaseAsPaid(purchaseId: Long, paymentMethod: PaymentMethod, performedBy: String): Result<Unit> = runCatching {
     ensureWriteLicenseAllowed()
     ensureShiftOpen()
-    if (paymentMethod != PaymentMethod.CASH && paymentMethod != PaymentMethod.TRANSFER) {
-      throw BusinessRuleException("Las entradas solo permiten Efectivo o Transferencia.")
+    if (paymentMethod != PaymentMethod.CASH && paymentMethod != PaymentMethod.TRANSFER && paymentMethod != PaymentMethod.OWNER) {
+      throw BusinessRuleException("Las entradas solo permiten Efectivo, Transferencia o Aporte del dueño.")
     }
     val now = System.currentTimeMillis()
     db.withTransaction {
       val purchase = purchaseDao.getById(purchaseId) ?: throw BusinessRuleException("Compra no encontrada.")
       if (purchase.isPaid) throw BusinessRuleException("Esta compra ya fue pagada.")
       purchaseDao.updatePurchase(purchase.copy(isPaid = true, paymentMethod = paymentMethod.label))
-      if (purchase.totalCents > 0L) {
+      if (purchase.totalCents > 0L && paymentMethod != PaymentMethod.OWNER) {
         cashDao.insert(
           CashMovementEntity(
             type = CashMovementType.PURCHASE_PAYMENT,

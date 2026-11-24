@@ -47,6 +47,7 @@ import androidx.compose.ui.unit.dp
 import com.example.core.Formatters
 import com.example.core.TicketPrinter
 import com.example.data.local.CashMovementType
+import com.example.data.local.ExpenseCategory
 import com.example.data.local.PaymentMethod
 import com.example.data.local.ProductEntity
 import com.example.data.local.WorkShiftEntity
@@ -67,6 +68,11 @@ fun ShiftCloseScreen(
   scannedProduct: androidx.compose.runtime.State<ProductEntity?>? = null,
   onClearScannedProduct: () -> Unit = {},
   onScanResult: (String) -> Unit = {},
+  onRecordExpense: (
+    category: ExpenseCategory, concept: String, amountCents: Long,
+    dateMs: Long, method: PaymentMethod, notes: String, onDone: () -> Unit,
+  ) -> Unit = { _, _, _, _, _, _, _ -> },
+  onAdjustStock: (Long, Double, String, String, () -> Unit) -> Unit = { _, _, _, _, _ -> },
   onBack: () -> Unit,
   onCloseShift: (Long, Long, String, String, () -> Unit) -> Unit,
   onPrintTicket: (Long) -> Unit,
@@ -83,6 +89,8 @@ fun ShiftCloseScreen(
   var productSearch by remember { mutableStateOf("") }
   var showPreview by remember { mutableStateOf(false) }
   var showCameraScanner by remember { mutableStateOf(false) }
+  var showExpenseDialog by remember { mutableStateOf(false) }
+  var showAdjustDialog by remember { mutableStateOf(false) }
   var closedShiftId by remember { mutableStateOf<Long?>(null) }
   val counts = remember { mutableStateMapOf<Long, Int>() }
   val physicalCounts = remember { mutableStateMapOf<Long, String>() }
@@ -175,6 +183,20 @@ fun ShiftCloseScreen(
             color = if (missingUnits > 0.0) nexo.loss else nexo.profit,
             fontWeight = FontWeight.Bold,
           )
+        }
+      }
+
+      Card(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          Text("Movimientos del turno", style = MaterialTheme.typography.titleMedium)
+          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { showExpenseDialog = true }, modifier = Modifier.weight(1f)) {
+              Text("Registrar gasto")
+            }
+            OutlinedButton(onClick = { showAdjustDialog = true }, modifier = Modifier.weight(1f)) {
+              Text("Baja / ajuste")
+            }
+          }
         }
       }
 
@@ -367,6 +389,75 @@ fun ShiftCloseScreen(
         }) { Text("Guardar conteo") }
       },
       dismissButton = { TextButton(onClick = onClearScannedProduct) { Text("Cancelar") } },
+    )
+  }
+
+  if (showExpenseDialog) {
+    var concept by remember { mutableStateOf("") }
+    var amountInput by remember { mutableStateOf("0") }
+    var method by remember { mutableStateOf(PaymentMethod.CASH) }
+    var expenseError by remember { mutableStateOf<String?>(null) }
+    AlertDialog(
+      onDismissRequest = { showExpenseDialog = false },
+      title = { Text("Gasto del turno") },
+      text = {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          OutlinedTextField(value = concept, onValueChange = { concept = it }, label = { Text("Concepto") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+          OutlinedTextField(value = amountInput, onValueChange = { amountInput = it }, label = { Text("Importe") }, prefix = { Text(sym) }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.fillMaxWidth())
+          Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf(PaymentMethod.CASH, PaymentMethod.TRANSFER).forEach { m ->
+              OutlinedButton(onClick = { method = m }) { Text(m.label) }
+            }
+          }
+          if (expenseError != null) Text(expenseError!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+        }
+      },
+      confirmButton = {
+        TextButton(onClick = {
+          val amount = Formatters.parseMoneyToCents(amountInput)
+          if (concept.isBlank() || amount == null || amount <= 0L) {
+            expenseError = "Concepto e importe válidos."
+          } else {
+            onRecordExpense(ExpenseCategory.OTHER, concept, amount, System.currentTimeMillis(), method, "") {
+              showExpenseDialog = false
+            }
+          }
+        }) { Text("Guardar") }
+      },
+      dismissButton = { TextButton(onClick = { showExpenseDialog = false }) { Text("Cancelar") } },
+    )
+  }
+
+  if (showAdjustDialog) {
+    var selectedProduct by remember { mutableStateOf(state.products.firstOrNull()) }
+    var qtyInput by remember { mutableStateOf("0") }
+    var reason by remember { mutableStateOf("MERMA") }
+    var note by remember { mutableStateOf("") }
+    AlertDialog(
+      onDismissRequest = { showAdjustDialog = false },
+      title = { Text("Baja o ajuste de inventario") },
+      text = {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          Text("Producto: ${selectedProduct?.name ?: "—"}", style = MaterialTheme.typography.bodySmall)
+          OutlinedTextField(value = qtyInput, onValueChange = { qtyInput = it }, label = { Text("Nueva existencia real") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.fillMaxWidth())
+          Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf("MERMA", "DETERIORO", "RETIRO_DUENO", "ERROR_CONTEO").forEach { r ->
+              OutlinedButton(onClick = { reason = r }) { Text(r) }
+            }
+          }
+          OutlinedTextField(value = note, onValueChange = { note = it }, label = { Text("Observación") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        }
+      },
+      confirmButton = {
+        TextButton(onClick = {
+          val p = selectedProduct
+          val qty = Formatters.parseQuantity(qtyInput)
+          if (p != null && qty != null && qty >= 0.0) {
+            onAdjustStock(p.id, qty, reason, note) { showAdjustDialog = false }
+          }
+        }) { Text("Guardar baja") }
+      },
+      dismissButton = { TextButton(onClick = { showAdjustDialog = false }) { Text("Cancelar") } },
     )
   }
 }

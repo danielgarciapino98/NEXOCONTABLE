@@ -42,6 +42,7 @@ enum class PaymentMethod(val label: String) {
   TRANSFERMOVIL("Transfermóvil"),
   CARD("Tarjeta"),
   CREDIT("Crédito / Por pagar"),
+  OWNER("Aporte del dueño"),
 }
 
 @Entity(tableName = "business_config")
