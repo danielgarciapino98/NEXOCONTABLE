@@ -173,7 +173,10 @@ fun CheckoutSaleDialog(
 
         Text("Método de pago:", style = MaterialTheme.typography.labelLarge)
         Row(
-          modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+          modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .testTag("checkout_payment_methods_row"),
           horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
           methods.forEach { method ->

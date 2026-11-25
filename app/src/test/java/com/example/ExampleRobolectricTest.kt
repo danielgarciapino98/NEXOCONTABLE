@@ -1,18 +1,25 @@
-﻿package com.example
+package com.example
 
 import android.content.Context
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -88,20 +95,23 @@ class ExampleRobolectricTest {
 
     composeTestRule.onNodeWithTag("nav_finance").performClick()
     composeTestRule.waitForIdle()
-    composeTestRule.onNodeWithTag("finance_tab_purchases").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("finance_unified_list").assertIsDisplayed()
 
-    // Open Cash tab -> Scroll LazyColumn -> Navigate to Audits (Cuadre de Caja / Cuadre de Inventario / Cuentas QR)
-    composeTestRule.onNodeWithTag("finance_tab_cash").performClick()
+    // Scroll to clickable Cuentas bancarias y QR button -> Navigate to Audits (Cuadre de Caja / Cuadre de Inventario / Cuentas QR)
+    composeTestRule.onNodeWithTag("finance_unified_list")
+      .performScrollToNode(hasTestTag("finance_open_audits_button"))
     composeTestRule.waitForIdle()
-    composeTestRule.onNodeWithTag("finance_cash_list").performScrollToNode(hasTestTag("finance_open_cash_audit"))
-    composeTestRule.onNodeWithTag("finance_open_cash_audit").performClick()
-    composeTestRule.waitForIdle()
-    composeTestRule.onNodeWithTag("audits_tab_cash").assertIsDisplayed()
-    composeTestRule.onNodeWithTag("audits_tab_inventory").performClick()
-    composeTestRule.waitForIdle()
-    composeTestRule.onNodeWithTag("audits_tab_accounts").performClick()
+    composeTestRule.onNodeWithTag("finance_open_audits_button").performSemanticsAction(SemanticsActions.OnClick)
+    composeTestRule.waitUntil(timeoutMillis = 5_000) {
+      composeTestRule.onAllNodesWithTag("audits_tab_accounts").fetchSemanticsNodes().isNotEmpty()
+    }
+    composeTestRule.mainClock.advanceTimeBy(1_000)
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("add_payment_account_button").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("audits_tab_cash").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("audits_tab_inventory").performClick()
+    composeTestRule.waitForIdle()
 
     composeTestRule.onNodeWithTag("audits_back_button").performClick()
     composeTestRule.waitForIdle()
@@ -114,6 +124,81 @@ class ExampleRobolectricTest {
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("mgmt_license_list").performScrollToNode(hasTestTag("request_license_code_button"))
     composeTestRule.onNodeWithTag("request_license_code_button").assertIsDisplayed()
+  }
+
+  @Test
+  fun `shift close screen shows Bajas and Conteo final fields, write-off product selector, and closes shift cleanly`() {
+    val app = ApplicationProvider.getApplicationContext<NexoApplication>()
+    var productId = 0L
+    runBlocking {
+      app.container.repository.setupBusinessAndAdmin(
+        businessName = "Comercial Turno",
+        ownerName = "Carlos",
+        username = "admin",
+        password = "1234",
+        currencyCode = "CUP",
+        currencySymbol = "CUP ",
+        initialCashCents = 50_000L,
+      ).getOrThrow()
+      app.container.repository.login("admin", "1234").getOrThrow()
+      app.container.repository.openShift(0L, "Apertura", "admin").getOrThrow()
+      val prod = app.container.repository.saveProduct(
+        existingId = null,
+        code = "TUR-UI-1",
+        name = "Jugo Mango",
+        description = "",
+        category = "Bebidas",
+        costPriceCents = 1_000L,
+        salePriceCents = 2_000L,
+        initialStock = 10.0,
+        minStock = 2.0,
+        performedBy = "admin",
+      ).getOrThrow()
+      productId = prod.id
+    }
+
+    val viewModel = com.example.ui.NexoViewModel(
+      repository = app.container.repository,
+      backupManager = app.container.backupManager,
+      pdfGenerator = app.container.pdfGenerator,
+      imageStore = app.container.imageStore,
+    )
+
+    composeTestRule.setContent {
+      com.example.ui.theme.NexoContableTheme {
+        NexoContableRoot(viewModel = viewModel)
+      }
+    }
+
+    composeTestRule.waitUntil(timeoutMillis = 10_000) {
+      composeTestRule.onAllNodesWithTag("dashboard_close_shift_button").fetchSemanticsNodes().isNotEmpty()
+    }
+    composeTestRule.onNodeWithTag("dashboard_close_shift_button").performClick()
+    composeTestRule.waitForIdle()
+
+    // Open Baja / ajuste modal -> product selector dropdown is displayed
+    composeTestRule.onNodeWithTag("shift_writeoff_dialog_button").performScrollTo().performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("shift_writeoff_product_dropdown").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Cancelar").performClick()
+    composeTestRule.waitForIdle()
+
+    // Enter 2 bajas on the product row -> Conteo final updates to 8
+    composeTestRule.onNodeWithTag("shift_writeoff_$productId").performScrollTo().performTextReplacement("2")
+    composeTestRule.waitForIdle()
+
+    // Count 500.00 CUP cash and confirm close
+    composeTestRule.onNodeWithTag("shift_cash_counted_input").performScrollTo().performTextReplacement("500.00")
+    composeTestRule.onNodeWithTag("shift_confirm_close_button").performScrollTo().performClick()
+
+    composeTestRule.waitUntil(timeoutMillis = 5_000) {
+      composeTestRule.onAllNodesWithText("Turno cerrado #", substring = true).fetchSemanticsNodes().isNotEmpty()
+    }
+    composeTestRule.onNodeWithText("Cerrar").performClick()
+    composeTestRule.waitForIdle()
+
+    val updatedStock = runBlocking { app.container.database.productDao().getById(productId)?.stock }
+    assertTrue(updatedStock != null && kotlin.math.abs(updatedStock - 8.0) < 0.001)
   }
 }
 

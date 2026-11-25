@@ -1,9 +1,11 @@
 import tempfile
 import unittest
+from datetime import datetime
 from pathlib import Path
 
 from nexo_license_admin import (
     LicenseAdminStore,
+    add_calendar_months,
     ensure_keypair,
     format_whatsapp_message,
     issue_batch_fast_compatible,
@@ -12,6 +14,19 @@ from nexo_license_admin import (
 
 
 class LicenseAdminToolTests(unittest.TestCase):
+    def test_calendar_months_exact_and_leap_year(self) -> None:
+        nov20 = int(datetime(2026, 11, 20, 12, 0, 0).astimezone().timestamp() * 1000)
+        dec20_expected = int(datetime(2026, 12, 20, 12, 0, 0).astimezone().timestamp() * 1000)
+        self.assertEqual(add_calendar_months(nov20, 1), dec20_expected)
+
+        jan31_2025 = int(datetime(2025, 1, 31, 9, 30, 0).astimezone().timestamp() * 1000)
+        feb28_2025 = int(datetime(2025, 2, 28, 9, 30, 0).astimezone().timestamp() * 1000)
+        self.assertEqual(add_calendar_months(jan31_2025, 1), feb28_2025)
+
+        jan31_2024 = int(datetime(2024, 1, 31, 9, 30, 0).astimezone().timestamp() * 1000)
+        feb29_2024 = int(datetime(2024, 2, 29, 9, 30, 0).astimezone().timestamp() * 1000)
+        self.assertEqual(add_calendar_months(jan31_2024, 1), feb29_2024)
+
     def test_keypair_and_single_token_verify(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
@@ -27,7 +42,7 @@ class LicenseAdminToolTests(unittest.TestCase):
                 count=1,
                 business_prefix="Cafetería Sol",
                 device_id="NX-DEV1234",
-                days=30,
+                months=1,
                 is_migration=True,
             )
             self.assertEqual(len(records), 1)
@@ -35,6 +50,7 @@ class LicenseAdminToolTests(unittest.TestCase):
             payload = verify_token_signature(rec.token, pub_path)
             self.assertEqual(payload["licenseId"], rec.license_id)
             self.assertEqual(payload["deviceId"], "NX-DEV1234")
+            self.assertEqual(payload["months"], 1)
             self.assertTrue(payload["migration"])
 
             msg = format_whatsapp_message(
@@ -55,7 +71,7 @@ class LicenseAdminToolTests(unittest.TestCase):
                 count=5000,
                 business_prefix="Comercio",
                 device_id="*",
-                days=30,
+                months=1,
             )
             self.assertEqual(len(records), 5000)
             unique_ids = {r.license_id for r in records}

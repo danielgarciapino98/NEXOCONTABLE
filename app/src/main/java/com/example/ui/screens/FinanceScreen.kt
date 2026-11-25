@@ -227,7 +227,10 @@ private fun UnifiedFinanceScreen(
       Card(shape = MaterialTheme.shapes.medium, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), border = BorderStroke(1.dp, nexo.cardBorder)) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
           Text("Cuentas bancarias y QR", style = MaterialTheme.typography.titleMedium)
-          OutlinedButton(onClick = { onOpenAudits(2) }, modifier = Modifier.fillMaxWidth()) { Text("Cuentas bancarias y QR") }
+          OutlinedButton(
+            onClick = { onOpenAudits(2) },
+            modifier = Modifier.fillMaxWidth().testTag("finance_open_audits_button"),
+          ) { Text("Cuentas bancarias y QR") }
         }
       }
     }

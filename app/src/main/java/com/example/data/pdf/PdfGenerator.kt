@@ -814,13 +814,14 @@ class PdfGenerator(private val context: Context) {
     }
   }
 
-  /** PDF sencillo de una sola pagina para cierres de turno. */
+  /** PDF sencillo para cierres de turno con soporte multipagina seguro. */
   suspend fun generateSimplePdf(title: String, lines: List<String>): File = withContext(Dispatchers.IO) {
     val dir = File(context.cacheDir, "pdfs").apply { mkdirs() }
     val out = File(dir, "Nexo_${title.lowercase().replace(' ', '_')}_${System.currentTimeMillis()}.pdf")
     val doc = PdfDocument()
-    val page = doc.startPage(PdfDocument.PageInfo.Builder(pageWidth, pageHeight, 1).create())
-    val canvas = page.canvas
+    var pageNumber = 1
+    var page = doc.startPage(PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNumber).create())
+    var canvas = page.canvas
     val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = navyColor; textSize = 16f; typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD) }
     val body = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(15, 23, 42); textSize = 11f }
     canvas.drawText(title, margin, 60f, paint)
@@ -828,10 +829,10 @@ class PdfGenerator(private val context: Context) {
     lines.forEach { line ->
       if (y > pageHeight - 60f) {
         doc.finishPage(page)
-        val p2 = doc.startPage(PdfDocument.PageInfo.Builder(pageWidth, pageHeight, 2).create())
-        // El cierre cabe en una pagina en la mayoria de los casos.
-        doc.finishPage(p2)
-        return@forEach
+        pageNumber += 1
+        page = doc.startPage(PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNumber).create())
+        canvas = page.canvas
+        y = 60f
       }
       canvas.drawText(line.take(95), margin, y, body)
       y += 18f

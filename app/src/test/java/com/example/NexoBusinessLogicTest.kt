@@ -1,4 +1,4 @@
-﻿package com.example
+package com.example
 
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
@@ -868,6 +868,290 @@ class NexoBusinessLogicTest {
       migratedDb.close()
       context.deleteDatabase(dbName)
     }
+  }
+
+  @Test
+  fun `calendar-month licensing handles exact months, leap years, early renewal stacking, and clock rollback`() = runBlocking {
+    val cal = java.util.Calendar.getInstance()
+    cal.set(2026, java.util.Calendar.NOVEMBER, 20, 10, 0, 0)
+    val nov20 = cal.timeInMillis
+    val dec20 = Formatters.addCalendarMonths(nov20, 1)
+    val decCal = java.util.Calendar.getInstance().apply { timeInMillis = dec20 }
+    assertEquals(2026, decCal.get(java.util.Calendar.YEAR))
+    assertEquals(java.util.Calendar.DECEMBER, decCal.get(java.util.Calendar.MONTH))
+    assertEquals(20, decCal.get(java.util.Calendar.DAY_OF_MONTH))
+
+    cal.set(2025, java.util.Calendar.JANUARY, 31, 10, 0, 0)
+    val feb28 = java.util.Calendar.getInstance().apply { timeInMillis = Formatters.addCalendarMonths(cal.timeInMillis, 1) }
+    assertEquals(java.util.Calendar.FEBRUARY, feb28.get(java.util.Calendar.MONTH))
+    assertEquals(28, feb28.get(java.util.Calendar.DAY_OF_MONTH))
+
+    cal.set(2024, java.util.Calendar.JANUARY, 31, 10, 0, 0)
+    val feb29 = java.util.Calendar.getInstance().apply { timeInMillis = Formatters.addCalendarMonths(cal.timeInMillis, 1) }
+    assertEquals(java.util.Calendar.FEBRUARY, feb29.get(java.util.Calendar.MONTH))
+    assertEquals(29, feb29.get(java.util.Calendar.DAY_OF_MONTH))
+
+    // Early renewal vs post-expiry + clock rollback
+    val kpg = KeyPairGenerator.getInstance("EC")
+    kpg.initialize(ECGenParameterSpec("secp256r1"))
+    val keyPair = kpg.generateKeyPair()
+    val pubBase64 = Base64.encodeToString(keyPair.public.encoded, Base64.NO_WRAP)
+    val verifier = LicenseVerifier(publicKeySpkiBase64 = pubBase64)
+    val repo = NexoRepository(db, SessionPreferences(context), verifier)
+
+    repo.setupBusinessAndAdmin("Negocio Mes", "Ana", "admin", "1234", "CUP", "CUP ", 0L).getOrThrow()
+    val deviceId = repo.getBusinessConfig()!!.installationId
+    val now = System.currentTimeMillis()
+
+    val tok1 = signLicensePayload(
+      keyPair.private,
+      JSONObject().apply {
+        put("v", 1)
+        put("licenseId", "NX-M-01")
+        put("business", "Negocio Mes")
+        put("deviceId", deviceId)
+        put("plan", "MONTHLY")
+        put("months", 1)
+        put("migration", false)
+        put("issuedAt", now - 1_000L)
+        put("expiresAt", Formatters.addCalendarMonths(now, 1))
+      },
+    )
+    val active1 = repo.activateLicense(tok1).getOrThrow()
+    val firstExp = active1.payload.expiresAt
+
+    // Early renewal while tok1 is active should extend on top of firstExp by 1 exact calendar month
+    val tok2 = signLicensePayload(
+      keyPair.private,
+      JSONObject().apply {
+        put("v", 1)
+        put("licenseId", "NX-M-02")
+        put("business", "Negocio Mes")
+        put("deviceId", deviceId)
+        put("plan", "MONTHLY")
+        put("months", 1)
+        put("migration", false)
+        put("issuedAt", now)
+        put("expiresAt", Formatters.addCalendarMonths(now, 1))
+      },
+    )
+    val active2 = repo.activateLicense(tok2).getOrThrow()
+    assertEquals(Formatters.addCalendarMonths(firstExp, 1), active2.payload.expiresAt)
+
+    // Anti-clock-rollback: even if system clock says 'now', a recorded maxSeenTimestampMs past expiresAt marks it Expired!
+    val rolledBackStatus = verifier.evaluateCurrentStatus(
+      activeToken = tok2,
+      licenseActivatedAt = now,
+      trialStartedAt = now,
+      currentDeviceId = deviceId,
+      nowMs = now,
+      licenseEffectiveExpiresAt = active2.payload.expiresAt,
+      maxSeenTimestampMs = active2.payload.expiresAt + 86_400_000L,
+    )
+    assertTrue(rolledBackStatus is LicenseStatus.Expired)
+  }
+
+  @Test
+  fun `backup restore preserves active device license and unions consumed tokens`() = runBlocking {
+    val kpg = KeyPairGenerator.getInstance("EC")
+    kpg.initialize(ECGenParameterSpec("secp256r1"))
+    val keyPair = kpg.generateKeyPair()
+    val pubBase64 = Base64.encodeToString(keyPair.public.encoded, Base64.NO_WRAP)
+    val customRepo = NexoRepository(db, SessionPreferences(context), LicenseVerifier(pubBase64))
+
+    customRepo.setupBusinessAndAdmin("Tienda Respaldo", "Luis", "admin", "1234", "CUP", "CUP ", 1_000L).getOrThrow()
+    val deviceId = customRepo.getBusinessConfig()!!.installationId
+    val now = System.currentTimeMillis()
+
+    val tokA = signLicensePayload(
+      keyPair.private,
+      JSONObject().apply {
+        put("v", 1); put("licenseId", "NX-BK-A"); put("business", "Tienda Respaldo")
+        put("deviceId", deviceId); put("plan", "MONTHLY"); put("months", 1)
+        put("issuedAt", now - 1_000L); put("expiresAt", Formatters.addCalendarMonths(now, 1))
+      },
+    )
+    customRepo.activateLicense(tokA).getOrThrow()
+    val backupJson = backupManager.createBackupJson()
+
+    // Activate newer token B after backup was created
+    val tokB = signLicensePayload(
+      keyPair.private,
+      JSONObject().apply {
+        put("v", 1); put("licenseId", "NX-BK-B"); put("business", "Tienda Respaldo")
+        put("deviceId", deviceId); put("plan", "MONTHLY"); put("months", 1)
+        put("issuedAt", now); put("expiresAt", Formatters.addCalendarMonths(now, 1))
+      },
+    )
+    customRepo.activateLicense(tokB).getOrThrow()
+
+    val preview = backupManager.validateBackup(backupJson).getOrThrow()
+    backupManager.restoreVerifiedBackup(preview).getOrThrow()
+
+    val cfgAfterRestore = customRepo.getBusinessConfig()!!
+    assertEquals(tokB, cfgAfterRestore.activeLicenseToken)
+    assertNotNull(db.consumedLicenseTokenDao().findByLicenseId("NX-BK-A"))
+    assertNotNull(db.consumedLicenseTokenDao().findByLicenseId("NX-BK-B"))
+  }
+
+  @Test
+  fun `physical cash vs bank channel separation isolates Transfermovil from cash audit and tracks detailed inventory audit`() = runBlocking {
+    repository.setupBusinessAndAdmin("Tienda Canales", "Marta", "admin", "1234", "CUP", "CUP ", 10_000L).getOrThrow()
+    repository.openShift(0L, "Turno canales", "admin").getOrThrow()
+
+    val prod = repository.saveProduct(
+      existingId = null,
+      code = "CHAN-01",
+      name = "Refresco Lata",
+      description = "",
+      category = "Bebidas",
+      costPriceCents = 100L,
+      salePriceCents = 250L,
+      initialStock = 10.0,
+      minStock = 2.0,
+      performedBy = "admin",
+    ).getOrThrow()
+
+    // Purchase 5 units via Transfer (-500), sell 3 units via Transfermovil (+750)
+    val now = System.currentTimeMillis()
+    repository.confirmPurchase(
+      supplierName = "Prov",
+      purchaseDate = now,
+      lines = listOf(PurchaseCartLine(prod.id, 5.0, 100L)),
+      paymentMethod = PaymentMethod.TRANSFER,
+      notes = "",
+      performedBy = "admin",
+    ).getOrThrow() // -500 bank/TM
+
+    repository.confirmSale(
+      lines = listOf(SaleCartLine(prod.id, 3.0)),
+      discountCents = 0L,
+      paymentMethod = PaymentMethod.TRANSFERMOVIL,
+      amountPaidCents = 750L,
+      notes = "",
+      performedBy = "admin",
+    ).getOrThrow() // +750 bank/TM
+
+    repository.recordManualCashMovement(
+      isIncome = false,
+      amountCents = 100L,
+      description = "Comisión bancaria",
+      performedBy = "admin",
+      paymentMethod = PaymentMethod.TRANSFERMOVIL,
+    ).getOrThrow() // -100 bank/TM
+
+    val summary = repository.computeCashSummary(repository.cashMovementsFlow.first())
+    assertEquals(10_000L, summary.physicalCashBalanceCents) // Opening 10,000 physical untouched by TM!
+    assertEquals(150L, summary.bankTransferBalanceCents) // -500 + 750 - 100 = +150
+    assertEquals(10_150L, summary.availableBalanceCents)
+
+    val cashSnapshot = repository.computeCashAuditSnapshot(
+      sales = repository.salesFlow.first(),
+      purchases = repository.purchasesFlow.first(),
+      expenses = repository.expensesFlow.first(),
+      cashMovements = repository.cashMovementsFlow.first(),
+    )
+    assertEquals(10_000L, cashSnapshot.expectedPhysicalCashCents)
+    assertEquals(10_150L, cashSnapshot.totalAllChannelsBalanceCents)
+
+    val invDraft = repository.buildInventoryAuditDraft(
+      products = repository.productsFlow.first(),
+      movements = repository.movementsFlow.first(),
+    ).first()
+    assertEquals(10.0, invDraft.initialStock, 0.001)
+    assertEquals(5.0, invDraft.purchasesQty, 0.001)
+    assertEquals(3.0, invDraft.salesQty, 0.001)
+    assertEquals(12.0, invDraft.expectedStock, 0.001)
+  }
+
+  @Test
+  fun `closeShift separates physical cash from transfers and applies inventory write-off adjustments`() = runBlocking {
+    repository.setupBusinessAndAdmin(
+      businessName = "Tienda Turno",
+      ownerName = "Laura",
+      username = "admin",
+      password = "1234",
+      currencyCode = "CUP",
+      currencySymbol = "CUP ",
+      initialCashCents = 50_000L,
+    ).getOrThrow()
+    val shiftId = repository.openShift(0L, "Apertura", "admin").getOrThrow()
+
+    val prod = repository.saveProduct(
+      existingId = null,
+      code = "TUR-01",
+      name = "Refresco",
+      description = "",
+      category = "Bebidas",
+      costPriceCents = 1_000L,
+      salePriceCents = 2_000L,
+      initialStock = 10.0,
+      minStock = 2.0,
+      performedBy = "admin",
+    ).getOrThrow()
+
+    // 1 cash sale (+4,000) + 1 Transfermovil sale (+2,000) + 1 cash expense (-500)
+    repository.confirmSale(
+      lines = listOf(SaleCartLine(prod.id, 2.0)),
+      discountCents = 0L,
+      paymentMethod = PaymentMethod.CASH,
+      amountPaidCents = 4_000L,
+      notes = "",
+      performedBy = "admin",
+    ).getOrThrow()
+
+    repository.confirmSale(
+      lines = listOf(SaleCartLine(prod.id, 1.0)),
+      discountCents = 0L,
+      paymentMethod = PaymentMethod.TRANSFERMOVIL,
+      amountPaidCents = 2_000L,
+      notes = "",
+      performedBy = "admin",
+    ).getOrThrow()
+
+    repository.recordExpense(
+      category = ExpenseCategory.OTHER,
+      concept = "Hielo",
+      amountCents = 500L,
+      expenseDate = System.currentTimeMillis(),
+      paymentMethod = PaymentMethod.CASH,
+      notes = "",
+      performedBy = "admin",
+    ).getOrThrow()
+
+    // Expected physical cash = 50,000 + 4,000 - 500 = 53,500
+    // Remaining stock = 7.0 -> user counts 5.0 (2.0 bajas = -2,000 cost)
+    repository.closeShift(
+      shiftId = shiftId,
+      countedCashCents = 53_500L,
+      breakdownJson = "[]",
+      notes = "Cierre OK",
+      username = "admin",
+      stockDifferenceCents = -2_000L,
+      reportedTransferCents = 2_000L,
+      stockAdjustments = listOf(com.example.data.repository.ShiftStockAdjustment(prod.id, 5.0)),
+    ).getOrThrow()
+
+    val closed = repository.getShift(shiftId)!!
+    assertNotNull(closed.closedAt)
+    assertEquals(53_500L, closed.expectedCashCents)
+    assertEquals(53_500L, closed.countedCashCents)
+    // Pure cash difference must be 0 even with Transfermovil sale and stock write-off!
+    assertEquals(0L, closed.differenceCents)
+
+    val updatedProduct = db.productDao().getById(prod.id)!!
+    assertEquals(5.0, updatedProduct.stock, 0.001)
+
+    val shiftMovements = db.inventoryMovementDao().getAll().filter {
+      it.referenceType == "CUADRE_TURNO" && it.referenceId == shiftId
+    }
+    assertEquals(1, shiftMovements.size)
+    assertEquals(-2.0, shiftMovements.first().quantityDelta, 0.001)
+
+    // Opening a second shift with explicit 0L must stay 0L (not fallback to config initialCash)
+    val shift2Id = repository.openShift(0L, "Turno 2 vacio", "admin").getOrThrow()
+    val shift2 = repository.getShift(shift2Id)!!
+    assertEquals(0L, shift2.openingCashCents)
   }
 }
 

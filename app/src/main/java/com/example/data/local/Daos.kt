@@ -363,6 +363,9 @@ interface WorkShiftDao {
   @Query("SELECT * FROM work_shifts ORDER BY openedAt DESC")
   fun observeAll(): Flow<List<WorkShiftEntity>>
 
+  @Query("SELECT COUNT(*) FROM work_shifts")
+  suspend fun countAll(): Int
+
   @Query("SELECT * FROM work_shifts WHERE id = :id LIMIT 1")
   suspend fun getById(id: Long): WorkShiftEntity?
 

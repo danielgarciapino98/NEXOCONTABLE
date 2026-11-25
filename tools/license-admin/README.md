@@ -31,16 +31,16 @@ Copia el valor `SPKI Base64` generado en `app/src/main/java/com/example/core/Lic
 python3 nexo_license_admin.py issue \
   --business "Bodega La Estrella" \
   --device-id "NX-8F3A21C0" \
-  --days 30
+  --months 1
 ```
-Esto guarda el registro en `admin_licenses.db` como `EMITIDO` e imprime el mensaje listo para copiar y enviar por WhatsApp.
+Esto guarda el registro en `admin_licenses.db` como `EMITIDO` e imprime el mensaje listo para copiar y enviar por WhatsApp (calculando meses calendario exactos, opcional `--days`).
 
 ### 3. Emitir código de migración (cambio de teléfono)
 ```bash
 python3 nexo_license_admin.py issue \
   --business "Bodega La Estrella" \
   --device-id "NX-NUEVO991" \
-  --days 30 \
+  --months 1 \
   --migration
 ```
 

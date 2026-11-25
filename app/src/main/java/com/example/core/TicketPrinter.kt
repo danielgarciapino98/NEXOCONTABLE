@@ -28,11 +28,24 @@ class TicketPrinter(private val macAddress: String?) {
 
     fun shiftPreview(shift: WorkShiftEntity, symbol: String, dateFormat: String): String = buildString {
       appendLine("CIERRE DE TURNO #${shift.id}")
+      appendLine("Usuario: ${shift.username}")
       appendLine("Abierto: ${Formatters.formatDateTime(shift.openedAt, dateFormat)}")
+      shift.closedAt?.let { appendLine("Cerrado: ${Formatters.formatDateTime(it, dateFormat)}") }
       appendLine("Fondo: ${Formatters.formatMoney(shift.openingCashCents, symbol)}")
-      appendLine("Esperado: ${Formatters.formatMoney(shift.expectedCashCents ?: 0L, symbol)}")
-      appendLine("Contado: ${Formatters.formatMoney(shift.countedCashCents ?: 0L, symbol)}")
-      appendLine("Diferencia: ${Formatters.formatMoney(shift.differenceCents ?: 0L, symbol)}")
+      val json = runCatching { org.json.JSONObject(shift.summaryJson) }.getOrNull()
+      if (json != null) {
+        val salesCash = json.optLong("salesCashCents", 0L)
+        val salesTransfer = json.optLong("salesTransferCents", 0L) + json.optLong("salesTransfermovilCents", 0L)
+        val expensesCash = json.optLong("expensesCashCents", json.optLong("expensesCents", 0L))
+        val writeOffs = json.optLong("writeOffCents", 0L)
+        appendLine("Ventas efect.: ${Formatters.formatMoney(salesCash, symbol)}")
+        if (salesTransfer > 0L) appendLine("Ventas transf.: ${Formatters.formatMoney(salesTransfer, symbol)}")
+        if (expensesCash > 0L) appendLine("Gastos efect.: ${Formatters.formatMoney(expensesCash, symbol)}")
+        if (writeOffs > 0L) appendLine("Bajas/mermas: ${Formatters.formatMoney(writeOffs, symbol)}")
+      }
+      appendLine("Esperado efect.: ${Formatters.formatMoney(shift.expectedCashCents ?: 0L, symbol)}")
+      appendLine("Contado efect.: ${Formatters.formatMoney(shift.countedCashCents ?: 0L, symbol)}")
+      appendLine("Dif. efectivo: ${Formatters.formatMoney(shift.differenceCents ?: 0L, symbol)}")
       appendLine("------------------------")
     }
 

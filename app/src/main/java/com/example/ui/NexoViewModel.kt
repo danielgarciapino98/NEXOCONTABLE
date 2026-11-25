@@ -39,6 +39,7 @@ import com.example.data.repository.InventoryAuditDraftLine
 import com.example.data.repository.NexoRepository
 import com.example.data.repository.PurchaseCartLine
 import com.example.data.repository.SaleCartLine
+import com.example.data.repository.ShiftStockAdjustment
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -828,6 +829,8 @@ class NexoViewModel(
     breakdownJson: String,
     notes: String,
     stockDifferenceCents: Long = 0L,
+    reportedTransferCents: Long = 0L,
+    stockAdjustments: List<ShiftStockAdjustment> = emptyList(),
     onDone: () -> Unit,
   ) {
     if (_isBusy.value) return
@@ -835,7 +838,16 @@ class NexoViewModel(
     viewModelScope.launch {
       _isBusy.value = true
       try {
-        repository.closeShift(shiftId, countedCashCents, breakdownJson, notes, user, stockDifferenceCents)
+        repository.closeShift(
+          shiftId = shiftId,
+          countedCashCents = countedCashCents,
+          breakdownJson = breakdownJson,
+          notes = notes,
+          username = user,
+          stockDifferenceCents = stockDifferenceCents,
+          reportedTransferCents = reportedTransferCents,
+          stockAdjustments = stockAdjustments,
+        )
           .onSuccess { notify("Turno cerrado y cuadre guardado"); onDone() }
           .onFailure { notify(it.message ?: "No se pudo cerrar el turno") }
       } finally {
@@ -995,19 +1007,59 @@ class NexoViewModel(
     }
   }
 
+  private fun buildShiftReportLines(shift: WorkShiftEntity): List<String> {
+    val cfg = appState.value.config
+    val sym = cfg?.currencySymbol ?: "CUP "
+    val df = cfg?.dateFormatPattern ?: "dd/MM/yyyy"
+    val lines = mutableListOf<String>()
+    cfg?.businessName?.takeIf { it.isNotBlank() }?.let { lines += it }
+    lines += "CIERRE DE TURNO #${shift.id}"
+    lines += "Usuario: ${shift.username}"
+    lines += "Abierto: ${Formatters.formatDateTime(shift.openedAt, df)}"
+    shift.closedAt?.let { lines += "Cerrado: ${Formatters.formatDateTime(it, df)}" }
+    lines += "--------------------------------"
+    lines += "Fondo inicial: ${Formatters.formatMoney(shift.openingCashCents, sym)}"
+    val json = runCatching { org.json.JSONObject(shift.summaryJson) }.getOrNull()
+    if (json != null) {
+      val salesCash = json.optLong("salesCashCents", 0L)
+      val salesTransf = json.optLong("salesTransferCents", 0L) + json.optLong("salesTransfermovilCents", 0L)
+      val salesCard = json.optLong("salesCardCents", 0L)
+      val manualIn = json.optLong("manualInCents", 0L)
+      val expensesCash = json.optLong("expensesCashCents", json.optLong("expensesCents", 0L))
+      val purchaseCash = json.optLong("purchasePaymentsCents", 0L)
+      val manualOut = json.optLong("manualOutCents", 0L)
+      val reportedTransf = json.optLong("reportedTransferCents", 0L)
+      val expectedTransf = json.optLong("transfersCents", salesTransf)
+      val stockDiff = json.optLong("stockDifferenceCents", 0L)
+      val writeOffs = json.optLong("writeOffCents", 0L)
+
+      lines += "Ventas efectivo (${json.optInt("salesCount", 0)} ops): ${Formatters.formatMoney(salesCash, sym)}"
+      if (manualIn > 0L) lines += "Entradas caja: ${Formatters.formatMoney(manualIn, sym)}"
+      if (expensesCash > 0L) lines += "Gastos efectivo: ${Formatters.formatMoney(expensesCash, sym)}"
+      if (purchaseCash > 0L) lines += "Compras efectivo: ${Formatters.formatMoney(purchaseCash, sym)}"
+      if (manualOut > 0L) lines += "Salidas caja: ${Formatters.formatMoney(manualOut, sym)}"
+      if (salesTransf > 0L || reportedTransf > 0L) {
+        lines += "Transferencias sistema: ${Formatters.formatMoney(expectedTransf, sym)}"
+        lines += "Transferencias report.: ${Formatters.formatMoney(reportedTransf, sym)}"
+      }
+      if (salesCard > 0L) lines += "Ventas tarjeta: ${Formatters.formatMoney(salesCard, sym)}"
+      if (writeOffs != 0L) lines += "Bajas / mermas (costo): ${Formatters.formatMoney(writeOffs, sym)}"
+      if (stockDiff != 0L) lines += "Dif. conteo fisico: ${Formatters.formatMoney(stockDiff, sym)}"
+    }
+    lines += "--------------------------------"
+    lines += "Esperado efectivo: ${Formatters.formatMoney(shift.expectedCashCents ?: 0L, sym)}"
+    lines += "Contado efectivo: ${Formatters.formatMoney(shift.countedCashCents ?: 0L, sym)}"
+    lines += "Diferencia efectivo: ${Formatters.formatMoney(shift.differenceCents ?: 0L, sym)}"
+    if (shift.notes.isNotBlank()) lines += "Notas: ${shift.notes}"
+    return lines
+  }
+
   fun printShiftTicket(shiftId: Long) {
     viewModelScope.launch {
       _isBusy.value = true
       try {
         val shift = repository.getShift(shiftId) ?: return@launch
-        val lines = listOf(
-          "CIERRE DE TURNO #${shift.id}",
-          "Abierto: ${Formatters.formatDateTime(shift.openedAt, appState.value.config?.dateFormatPattern ?: "dd/MM/yyyy")}",
-          "Efectivo inicial: ${Formatters.formatMoney(shift.openingCashCents, appState.value.config?.currencySymbol ?: "CUP ")}",
-          "Esperado: ${Formatters.formatMoney(shift.expectedCashCents ?: 0L, appState.value.config?.currencySymbol ?: "CUP ")}",
-          "Contado: ${Formatters.formatMoney(shift.countedCashCents ?: 0L, appState.value.config?.currencySymbol ?: "CUP ")}",
-          "Diferencia: ${Formatters.formatMoney(shift.differenceCents ?: 0L, appState.value.config?.currencySymbol ?: "CUP ")}",
-        )
+        val lines = buildShiftReportLines(shift)
         val mac = repository.getTicketPrinterMac()
         TicketPrinter(mac).printText(lines)
           .onSuccess { notify("Ticket de cierre enviado") }
@@ -1023,14 +1075,7 @@ class NexoViewModel(
       _isBusy.value = true
       try {
         val shift = repository.getShift(shiftId) ?: return@launch
-        val sym = appState.value.config?.currencySymbol ?: "CUP "
-        val lines = listOf(
-          "Turno #${shift.id}",
-          "Abierto: ${Formatters.formatDateTime(shift.openedAt, appState.value.config?.dateFormatPattern ?: "dd/MM/yyyy")}",
-          "Esperado: ${Formatters.formatMoney(shift.expectedCashCents ?: 0L, sym)}",
-          "Contado: ${Formatters.formatMoney(shift.countedCashCents ?: 0L, sym)}",
-          "Diferencia: ${Formatters.formatMoney(shift.differenceCents ?: 0L, sym)}",
-        )
+        val lines = buildShiftReportLines(shift)
         val file = pdfGenerator.generateSimplePdf("Cierre de turno ${shift.id}", lines)
         withContext(Dispatchers.IO) {
           context.contentResolver.openOutputStream(uri)?.use { out ->
@@ -1051,15 +1096,7 @@ class NexoViewModel(
       _isBusy.value = true
       try {
         val shift = repository.getShift(shiftId) ?: return@launch
-        val sym = appState.value.config?.currencySymbol ?: "CUP "
-        val lines = listOf(
-          "Turno #${shift.id}",
-          "Abierto: ${Formatters.formatDateTime(shift.openedAt, appState.value.config?.dateFormatPattern ?: "dd/MM/yyyy")}",
-          "Efectivo inicial: ${Formatters.formatMoney(shift.openingCashCents, sym)}",
-          "Esperado: ${Formatters.formatMoney(shift.expectedCashCents ?: 0L, sym)}",
-          "Contado: ${Formatters.formatMoney(shift.countedCashCents ?: 0L, sym)}",
-          "Diferencia: ${Formatters.formatMoney(shift.differenceCents ?: 0L, sym)}",
-        )
+        val lines = buildShiftReportLines(shift)
         val file = pdfGenerator.generateSimplePdf("Cierre de turno ${shift.id}", lines)
         pdfGenerator.sharePdf(file, "Cierre de turno ${shift.id}")
       } catch (e: Exception) {

@@ -214,7 +214,7 @@ private fun CashAuditTab(
   val diffCents = countedTotalCents - snapshot.expectedPhysicalCashCents
 
   LazyColumn(
-    modifier = Modifier.fillMaxSize(),
+    modifier = Modifier.fillMaxSize().testTag("audits_cash_list"),
     contentPadding = PaddingValues(16.dp),
     verticalArrangement = Arrangement.spacedBy(12.dp),
   ) {

@@ -49,6 +49,11 @@ data class SaleCartLine(
   val quantity: Double,
 )
 
+data class ShiftStockAdjustment(
+  val productId: Long,
+  val realStock: Double,
+)
+
 data class PurchaseCartLine(
   val productId: Long,
   val quantity: Double,
@@ -172,8 +177,13 @@ class NexoRepository(
     if (workShiftDao.getActive() != null) throw BusinessRuleException("Ya hay un turno abierto. Ciérralo antes de abrir otro.")
     val now = System.currentTimeMillis()
     val cfg = configDao.getConfig()
-    // El saldo inicial se registra una sola vez al configurar el negocio; aquí solo se toma como fondo del turno.
-    val effectiveOpening = if (openingCashCents == 0L) cfg?.initialCashBalanceCents ?: 0L else openingCashCents
+    val isFirstShift = workShiftDao.countAll() == 0
+    // Solo en el primer turno del negocio si se deja en 0 se toma el saldo inicial configurado.
+    val effectiveOpening = if (openingCashCents == 0L && isFirstShift) {
+      cfg?.initialCashBalanceCents ?: 0L
+    } else {
+      openingCashCents
+    }
     db.withTransaction {
       workShiftDao.insert(
         WorkShiftEntity(
@@ -193,11 +203,14 @@ class NexoRepository(
     notes: String,
     username: String,
     stockDifferenceCents: Long = 0L,
+    reportedTransferCents: Long = 0L,
+    stockAdjustments: List<ShiftStockAdjustment> = emptyList(),
   ): Result<Long> = runCatching {
     ensureWriteLicenseAllowed()
     val shift = workShiftDao.getById(shiftId) ?: throw BusinessRuleException("Turno no encontrado.")
     if (shift.closedAt != null) throw BusinessRuleException("El turno ya está cerrado.")
     if (countedCashCents < 0L) throw BusinessRuleException("El efectivo contado no puede ser negativo.")
+    if (reportedTransferCents < 0L) throw BusinessRuleException("El monto de transferencias no puede ser negativo.")
 
     val sales = saleDao.getAllSales().filter { it.shiftId == shiftId }
     val expenses = expenseDao.getAll().filter { it.shiftId == shiftId }
@@ -205,46 +218,99 @@ class NexoRepository(
     val purchases = purchaseDao.getAllPurchases().filter { it.shiftId == shiftId }
     val salesCash = sales.filter { it.paymentMethod == PaymentMethod.CASH.label }.sumOf { it.totalCents }
     val salesTransfer = sales.filter { it.paymentMethod == PaymentMethod.TRANSFER.label }.sumOf { it.totalCents }
+    val salesTransfermovil = sales.filter { it.paymentMethod == PaymentMethod.TRANSFERMOVIL.label }.sumOf { it.totalCents }
+    val salesCard = sales.filter { it.paymentMethod == PaymentMethod.CARD.label }.sumOf { it.totalCents }
     val expensesCash = expenses.filter { it.paymentMethod == PaymentMethod.CASH.label }.sumOf { it.amountCents }
-    val manualIn = cash.filter { it.type == CashMovementType.MANUAL_IN && it.shiftId == shiftId && it.paymentChannel == PaymentMethod.CASH.label }.sumOf { it.amountCents }
-    val manualOut = cash.filter { it.type == CashMovementType.MANUAL_OUT && it.shiftId == shiftId && it.paymentChannel == PaymentMethod.CASH.label }.sumOf { it.amountCents }
+    val manualIn = cash.filter {
+      it.type == CashMovementType.MANUAL_IN && it.paymentChannel == PaymentMethod.CASH.label
+    }.sumOf { it.amountCents }
+    val manualOut = cash.filter {
+      it.type == CashMovementType.MANUAL_OUT && it.paymentChannel == PaymentMethod.CASH.label
+    }.sumOf { it.amountCents }
     val purchasePaymentsCash = cash.filter {
       it.type == CashMovementType.PURCHASE_PAYMENT && it.paymentChannel == PaymentMethod.CASH.label
     }.sumOf { it.amountCents }
     val expected = shift.openingCashCents + salesCash + manualIn - expensesCash - manualOut - purchasePaymentsCash
     val transfersIn = cash.filter {
-      it.isIncome && it.paymentChannel != PaymentMethod.CASH.label
+      it.isIncome && (
+        it.paymentChannel == PaymentMethod.TRANSFER.label ||
+          it.paymentChannel == PaymentMethod.TRANSFERMOVIL.label
+        )
     }.sumOf { it.amountCents }
-    val difference = countedCashCents + transfersIn - expected + stockDifferenceCents
-    val writeOffCents = movementDao.getAll().filter {
-      it.referenceType == "CUADRE_TURNO" && it.referenceId == shiftId
-    }.sumOf { (-it.quantityDelta * it.unitCostCents.toDouble()).toLong() }
-
-    val summary = JSONObject().apply {
-      put("salesCashCents", salesCash)
-      put("salesTransferCents", salesTransfer)
-      put("expensesCents", expenses.sumOf { it.amountCents })
-      put("manualInCents", manualIn)
-      put("manualOutCents", manualOut)
-      put("salesCount", sales.size)
-      put("expensesCount", expenses.size)
-      put("entriesCount", purchases.size)
-      put("entriesTotalCents", purchases.sumOf { it.totalCents })
-      put("transfersCents", transfersIn)
-      put("purchasePaymentsCents", purchasePaymentsCash)
-      put("stockDifferenceCents", stockDifferenceCents)
-      put("writeOffCents", writeOffCents)
-      put("differenceCents", difference)
-    }.toString()
+    // Diferencia pura de efectivo físico en caja (sin mezclar transferencias ni valor de inventario).
+    val cashDifference = countedCashCents - expected
+    val transferDifference = reportedTransferCents - transfersIn
 
     val now = System.currentTimeMillis()
     db.withTransaction {
+      if (stockAdjustments.isNotEmpty()) {
+        for (adj in stockAdjustments) {
+          val product = productDao.getById(adj.productId) ?: continue
+          if (adj.realStock < -0.0001) {
+            throw BusinessRuleException("El conteo físico de ${product.name} no puede ser negativo.")
+          }
+          val delta = adj.realStock - product.stock
+          if (abs(delta) < 0.0001) continue
+          val cleanFinal = if (abs(adj.realStock) < 0.0001) 0.0 else adj.realStock
+          val movementType = if (delta < 0.0) MovementType.LOSS else MovementType.ADJUSTMENT
+          val movementReason = if (delta < 0.0) {
+            "Baja en cierre de turno #$shiftId"
+          } else {
+            "Ajuste por conteo en cierre de turno #$shiftId"
+          }
+          productDao.update(product.copy(stock = cleanFinal, updatedAt = now))
+          movementDao.insert(
+            InventoryMovementEntity(
+              productId = product.id,
+              productCodeSnapshot = product.code,
+              productNameSnapshot = product.name,
+              type = movementType,
+              quantityDelta = delta,
+              previousStock = product.stock,
+              newStock = cleanFinal,
+              unitCostCents = product.costPriceCents,
+              reason = movementReason,
+              referenceType = "CUADRE_TURNO",
+              referenceId = shiftId,
+              performedBy = username,
+              timestamp = now,
+            )
+          )
+        }
+      }
+
+      val writeOffCents = movementDao.getAll().filter {
+        it.referenceType == "CUADRE_TURNO" && it.referenceId == shiftId && it.quantityDelta < 0.0
+      }.sumOf { (-it.quantityDelta * it.unitCostCents.toDouble()).roundToLong() }
+
+      val summary = JSONObject().apply {
+        put("salesCashCents", salesCash)
+        put("salesTransferCents", salesTransfer)
+        put("salesTransfermovilCents", salesTransfermovil)
+        put("salesCardCents", salesCard)
+        put("expensesCents", expenses.sumOf { it.amountCents })
+        put("expensesCashCents", expensesCash)
+        put("manualInCents", manualIn)
+        put("manualOutCents", manualOut)
+        put("salesCount", sales.size)
+        put("expensesCount", expenses.size)
+        put("entriesCount", purchases.size)
+        put("entriesTotalCents", purchases.sumOf { it.totalCents })
+        put("transfersCents", transfersIn)
+        put("reportedTransferCents", reportedTransferCents)
+        put("transferDifferenceCents", transferDifference)
+        put("purchasePaymentsCents", purchasePaymentsCash)
+        put("stockDifferenceCents", stockDifferenceCents)
+        put("writeOffCents", writeOffCents)
+        put("differenceCents", cashDifference)
+      }.toString()
+
       workShiftDao.update(
         shift.copy(
           closedAt = now,
           expectedCashCents = expected,
           countedCashCents = countedCashCents,
-          differenceCents = difference,
+          differenceCents = cashDifference,
           notes = if (notes.isBlank()) shift.notes else "${shift.notes} ${notes.trim()}".trim(),
           summaryJson = summary,
           denominationBreakdownJson = breakdownJson,
@@ -256,15 +322,15 @@ class NexoRepository(
           openingBalanceCents = shift.openingCashCents,
           cashSalesCents = salesCash,
           transferSalesCents = salesTransfer,
-          transfermovilSalesCents = 0L,
-          otherPaymentSalesCents = 0L,
+          transfermovilSalesCents = salesTransfermovil,
+          otherPaymentSalesCents = salesCard,
           otherInflowsCents = manualIn,
           expensesCents = expensesCash,
           purchasePaymentsCents = purchasePaymentsCash,
           otherOutflowsCents = manualOut,
           expectedCashCents = expected,
           countedCashCents = countedCashCents,
-          differenceCents = difference,
+          differenceCents = cashDifference,
           denominationBreakdownJson = breakdownJson,
           notes = notes.trim(),
           performedBy = username,
