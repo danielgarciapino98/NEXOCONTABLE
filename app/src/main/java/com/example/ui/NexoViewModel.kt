@@ -856,6 +856,24 @@ class NexoViewModel(
     }
   }
 
+  fun reopenLastShift(shiftId: Long, onDone: () -> Unit = {}) {
+    if (_isBusy.value) return
+    val user = (appState.value.authState as? AuthGateState.Authenticated)?.username ?: "admin"
+    viewModelScope.launch {
+      _isBusy.value = true
+      try {
+        repository.reopenLastShift(shiftId, user)
+          .onSuccess {
+            notify("Turno #$shiftId reabierto correctamente")
+            onDone()
+          }
+          .onFailure { notify(it.message ?: "No se pudo reabrir el turno") }
+      } finally {
+        _isBusy.value = false
+      }
+    }
+  }
+
   fun updateOpeningCashBalance(newBalanceCents: Long, onDone: () -> Unit) {
     if (_isBusy.value) return
     val user = (appState.value.authState as? AuthGateState.Authenticated)?.username ?: "admin"
@@ -1071,18 +1089,27 @@ class NexoViewModel(
   }
 
   fun saveShiftPdfToUri(context: Context, uri: Uri, shiftId: Long) {
+    val st = appState.value
+    val cfg = st.config ?: return
     viewModelScope.launch {
       _isBusy.value = true
       try {
         val shift = repository.getShift(shiftId) ?: return@launch
-        val lines = buildShiftReportLines(shift)
-        val file = pdfGenerator.generateSimplePdf("Cierre de turno ${shift.id}", lines)
+        val file = pdfGenerator.generateShiftReportPdf(
+          shift = shift,
+          config = cfg,
+          sales = st.sales,
+          purchases = st.purchases,
+          expenses = st.expenses,
+          cashMovements = st.cashMovements,
+          inventoryMovements = st.movements,
+        )
         withContext(Dispatchers.IO) {
           context.contentResolver.openOutputStream(uri)?.use { out ->
             file.inputStream().use { it.copyTo(out) }
           } ?: error("No se pudo abrir la ubicación elegida")
         }
-        notify("PDF del turno guardado")
+        notify("Balance PDF del turno guardado")
       } catch (e: Exception) {
         notify("No se pudo guardar el PDF: ${e.message}")
       } finally {
@@ -1092,13 +1119,22 @@ class NexoViewModel(
   }
 
   fun shareShiftPdf(shiftId: Long) {
+    val st = appState.value
+    val cfg = st.config ?: return
     viewModelScope.launch {
       _isBusy.value = true
       try {
         val shift = repository.getShift(shiftId) ?: return@launch
-        val lines = buildShiftReportLines(shift)
-        val file = pdfGenerator.generateSimplePdf("Cierre de turno ${shift.id}", lines)
-        pdfGenerator.sharePdf(file, "Cierre de turno ${shift.id}")
+        val file = pdfGenerator.generateShiftReportPdf(
+          shift = shift,
+          config = cfg,
+          sales = st.sales,
+          purchases = st.purchases,
+          expenses = st.expenses,
+          cashMovements = st.cashMovements,
+          inventoryMovements = st.movements,
+        )
+        pdfGenerator.sharePdf(file, "Balance de turno ${shift.id}")
       } catch (e: Exception) {
         notify("No se pudo generar el PDF: ${e.message}")
       } finally {

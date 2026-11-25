@@ -341,6 +341,57 @@ class NexoRepository(
     shiftId
   }
 
+  suspend fun reopenLastShift(shiftId: Long, performedBy: String): Result<Long> = runCatching {
+    ensureWriteLicenseAllowed()
+    if (workShiftDao.getActive() != null) {
+      throw BusinessRuleException("Ya hay un turno abierto. Ciérralo antes de reabrir el anterior.")
+    }
+    val latestClosed = workShiftDao.getLatestClosed()
+      ?: throw BusinessRuleException("No hay ningún turno cerrado para reabrir.")
+    if (latestClosed.id != shiftId) {
+      throw BusinessRuleException("Solo se puede reabrir el último turno cerrado (#${latestClosed.id}).")
+    }
+    val closedAt = latestClosed.closedAt
+      ?: throw BusinessRuleException("El turno seleccionado ya está abierto.")
+
+    db.withTransaction {
+      val closingMovements = movementDao.getAll().filter {
+        it.referenceType == "CUADRE_TURNO" &&
+          it.referenceId == shiftId &&
+          it.timestamp == closedAt
+      }
+      val now = System.currentTimeMillis()
+      for (mv in closingMovements) {
+        val product = productDao.getById(mv.productId) ?: continue
+        val restoredStock = (product.stock - mv.quantityDelta).coerceAtLeast(0.0)
+        val cleanStock = if (abs(restoredStock) < 0.0001) 0.0 else restoredStock
+        productDao.update(product.copy(stock = cleanStock, updatedAt = now))
+      }
+      if (closingMovements.isNotEmpty()) {
+        movementDao.deleteShiftClosingMovements(shiftId, closedAt)
+      }
+      cashAuditDao.deleteByTimestamp(closedAt)
+
+      val reopenedNote = if (latestClosed.notes.isBlank()) {
+        ""
+      } else {
+        latestClosed.notes
+      }
+      workShiftDao.update(
+        latestClosed.copy(
+          closedAt = null,
+          expectedCashCents = null,
+          countedCashCents = null,
+          differenceCents = null,
+          summaryJson = "{}",
+          denominationBreakdownJson = "[]",
+          notes = reopenedNote,
+        )
+      )
+    }
+    shiftId
+  }
+
   suspend fun getBusinessConfig(): BusinessConfigEntity? = configDao.getConfig()
 
   val ticketPrinterMacFlow: Flow<String?> = sessionPreferences.ticketPrinterMac

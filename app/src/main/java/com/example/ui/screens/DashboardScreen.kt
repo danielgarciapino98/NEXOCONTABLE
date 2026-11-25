@@ -256,6 +256,12 @@ fun DashboardScreen(
                 modifier = Modifier.fillMaxWidth().height(46.dp).testTag("dashboard_open_shift_button"),
               ) { Text("Abrir turno") }
             }
+            if (workShifts.any { it.closedAt != null }) {
+              OutlinedButton(
+                onClick = onCloseShiftRequested,
+                modifier = Modifier.fillMaxWidth().height(44.dp).testTag("dashboard_shift_history_button"),
+              ) { Text("Historial de turnos") }
+            }
           }
         }
       }

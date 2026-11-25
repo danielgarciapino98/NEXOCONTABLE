@@ -103,13 +103,11 @@ fun AuditsScreen(
 ) {
   BackHandler(onBack = onBack)
 
-  var selectedTab by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 2)) }
-
   Scaffold(
     contentWindowInsets = WindowInsets(0),
     topBar = {
       TopAppBar(
-        title = { Text("Cuadres y Cuentas de Cobro") },
+        title = { Text("Cuentas bancarias y QR") },
         navigationIcon = {
           IconButton(onClick = onBack, modifier = Modifier.testTag("audits_back_button")) {
             Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Volver")
@@ -123,50 +121,13 @@ fun AuditsScreen(
         .fillMaxSize()
         .padding(innerPadding),
     ) {
-      TabRow(selectedTabIndex = selectedTab) {
-        Tab(
-          selected = selectedTab == 0,
-          onClick = { selectedTab = 0 },
-          text = { Text("Caja") },
-          modifier = Modifier.testTag("audits_tab_cash"),
-        )
-        Tab(
-          selected = selectedTab == 1,
-          onClick = { selectedTab = 1 },
-          text = { Text("Inventario") },
-          modifier = Modifier.testTag("audits_tab_inventory"),
-        )
-        Tab(
-          selected = selectedTab == 2,
-          onClick = { selectedTab = 2 },
-          text = { Text("Cuentas") },
-          modifier = Modifier.testTag("audits_tab_accounts"),
-        )
-      }
-
-      when (selectedTab) {
-        0 -> CashAuditTab(
-          state = state,
-          isBusy = isBusy,
-          onComputeCashSnapshot = onComputeCashSnapshot,
-          onSaveCashDenomination = onSaveCashDenomination,
-          onDeleteCashDenomination = onDeleteCashDenomination,
-          onSaveCashAudit = onSaveCashAudit,
-        )
-        1 -> InventoryAuditTab(
-          state = state,
-          isBusy = isBusy,
-          onBuildDraft = onBuildInventoryAuditDraft,
-          onSaveAudit = onSaveInventoryAudit,
-        )
-        2 -> PaymentAccountsTab(
-          state = state,
-          isBusy = isBusy,
-          onSaveQrImageUri = onSaveQrImageUri,
-          onSavePaymentAccount = onSavePaymentAccount,
-          onDeletePaymentAccount = onDeletePaymentAccount,
-        )
-      }
+      PaymentAccountsTab(
+        state = state,
+        isBusy = isBusy,
+        onSaveQrImageUri = onSaveQrImageUri,
+        onSavePaymentAccount = onSavePaymentAccount,
+        onDeletePaymentAccount = onDeletePaymentAccount,
+      )
     }
   }
 }

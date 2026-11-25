@@ -23,15 +23,19 @@ import com.example.R
 import com.example.core.Formatters
 import com.example.data.local.BusinessConfigEntity
 import com.example.data.local.CashMovementEntity
+import com.example.data.local.CashMovementType
 import com.example.data.local.ExpenseEntity
 import com.example.data.local.InventoryMovementEntity
 import com.example.data.local.PaymentMethod
 import com.example.data.local.ProductEntity
 import com.example.data.local.PurchaseWithItems
 import com.example.data.local.SaleWithItems
+import com.example.data.local.WorkShiftEntity
 import com.example.data.repository.CashSummary
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -814,7 +818,407 @@ class PdfGenerator(private val context: Context) {
     }
   }
 
-  /** PDF sencillo para cierres de turno con soporte multipagina seguro. */
+  /** Informe PDF profesional de cierre de turno con estética de balances (KPIs, gráfico y tablas). */
+  suspend fun generateShiftReportPdf(
+    shift: WorkShiftEntity,
+    config: BusinessConfigEntity,
+    sales: List<SaleWithItems>,
+    purchases: List<PurchaseWithItems>,
+    expenses: List<ExpenseEntity>,
+    cashMovements: List<CashMovementEntity>,
+    inventoryMovements: List<InventoryMovementEntity>,
+  ): File = withContext(Dispatchers.IO) {
+    val dir = File(context.cacheDir, "pdfs").apply { mkdirs() }
+    val outFile = File(dir, "Nexo_Balance_Turno_${shift.id}_${System.currentTimeMillis()}.pdf")
+
+    val sym = config.currencySymbol
+    val df = config.dateFormatPattern
+    val json = runCatching { JSONObject(shift.summaryJson) }.getOrNull()
+
+    val shiftSales = sales.filter { it.sale.shiftId == shift.id }
+    val shiftPurchases = purchases.filter { it.purchase.shiftId == shift.id }
+    val shiftExpenses = expenses.filter { it.shiftId == shift.id }
+    val shiftCash = cashMovements.filter { it.shiftId == shift.id }
+    val shiftWriteOffs = inventoryMovements.filter {
+      it.referenceType == "CUADRE_TURNO" && it.referenceId == shift.id
+    }
+
+    val salesCash = json?.optLong("salesCashCents", -1L)?.takeIf { it >= 0L }
+      ?: shiftSales.filter { it.sale.paymentMethod == PaymentMethod.CASH.label }.sumOf { it.sale.totalCents }
+    val salesTransfer = json?.optLong("salesTransferCents", -1L)?.takeIf { it >= 0L }
+      ?: shiftSales.filter { it.sale.paymentMethod == PaymentMethod.TRANSFER.label }.sumOf { it.sale.totalCents }
+    val salesTransfermovil = json?.optLong("salesTransfermovilCents", -1L)?.takeIf { it >= 0L }
+      ?: shiftSales.filter { it.sale.paymentMethod == PaymentMethod.TRANSFERMOVIL.label }.sumOf { it.sale.totalCents }
+    val salesCard = json?.optLong("salesCardCents", -1L)?.takeIf { it >= 0L }
+      ?: shiftSales.filter { it.sale.paymentMethod == PaymentMethod.CARD.label }.sumOf { it.sale.totalCents }
+    val manualIn = json?.optLong("manualInCents", -1L)?.takeIf { it >= 0L }
+      ?: shiftCash.filter { it.type == CashMovementType.MANUAL_IN && it.paymentChannel == PaymentMethod.CASH.label }.sumOf { it.amountCents }
+    val manualOut = json?.optLong("manualOutCents", -1L)?.takeIf { it >= 0L }
+      ?: shiftCash.filter { it.type == CashMovementType.MANUAL_OUT && it.paymentChannel == PaymentMethod.CASH.label }.sumOf { it.amountCents }
+    val expensesCash = json?.optLong("expensesCashCents", -1L)?.takeIf { it >= 0L }
+      ?: shiftExpenses.filter { it.paymentMethod == PaymentMethod.CASH.label }.sumOf { it.amountCents }
+    val expensesTotal = json?.optLong("expensesCents", -1L)?.takeIf { it >= 0L }
+      ?: shiftExpenses.sumOf { it.amountCents }
+    val purchaseCash = json?.optLong("purchasePaymentsCents", -1L)?.takeIf { it >= 0L }
+      ?: shiftCash.filter { it.type == CashMovementType.PURCHASE_PAYMENT && it.paymentChannel == PaymentMethod.CASH.label }.sumOf { it.amountCents }
+    val expectedCash = shift.expectedCashCents
+      ?: (shift.openingCashCents + salesCash + manualIn - expensesCash - manualOut - purchaseCash)
+    val countedCash = shift.countedCashCents ?: 0L
+    val cashDiff = shift.differenceCents ?: (countedCash - expectedCash)
+
+    val expectedTransfers = json?.optLong("transfersCents", salesTransfer + salesTransfermovil)
+      ?: (salesTransfer + salesTransfermovil)
+    val reportedTransfers = json?.optLong("reportedTransferCents", 0L) ?: 0L
+    val transferDiff = json?.optLong("transferDifferenceCents", reportedTransfers - expectedTransfers)
+      ?: (reportedTransfers - expectedTransfers)
+    val writeOffCents = json?.optLong("writeOffCents", 0L) ?: 0L
+    val stockDiffCents = json?.optLong("stockDifferenceCents", 0L) ?: 0L
+    val totalDigital = salesTransfer + salesTransfermovil
+    val totalCashOutflows = expensesCash + purchaseCash + manualOut
+    val totalSalesAll = salesCash + totalDigital + salesCard
+
+    val kpis = mutableListOf(
+      ReportKpi("Fondo Inicial", Formatters.formatMoney(shift.openingCashCents, sym), navyColor),
+      ReportKpi("Ventas Totales (${shiftSales.size})", Formatters.formatMoney(totalSalesAll, sym), blueColor),
+      ReportKpi("Ventas en Efectivo", Formatters.formatMoney(salesCash, sym), greenColor),
+      ReportKpi("Transf. / Transfermóvil", Formatters.formatMoney(totalDigital, sym), blueColor),
+      ReportKpi("Salidas Efectivo (Gastos/Compras)", Formatters.formatMoney(totalCashOutflows, sym), redColor),
+      ReportKpi("Efectivo Esperado", Formatters.formatMoney(expectedCash, sym), navyColor),
+      ReportKpi("Efectivo Contado", Formatters.formatMoney(countedCash, sym), blueColor),
+      ReportKpi(
+        "Diferencia de Efectivo",
+        Formatters.formatMoney(cashDiff, sym, includeSign = true),
+        if (cashDiff < 0L) redColor else greenColor,
+      ),
+    )
+    if (writeOffCents != 0L || stockDiffCents != 0L) {
+      kpis += ReportKpi(
+        "Impacto Bajas / Inventario",
+        Formatters.formatMoney(if (stockDiffCents != 0L) stockDiffCents else -writeOffCents, sym, includeSign = true),
+        if (writeOffCents > 0L || stockDiffCents < 0L) redColor else greenColor,
+      )
+    }
+
+    val chartBars = listOf(
+      ReportChartBar("V. Efectivo", salesCash, greenColor),
+      ReportChartBar("Transf./TM", totalDigital, blueColor),
+      ReportChartBar("Salidas Ef.", totalCashOutflows, redColor),
+      ReportChartBar("Ef. Esperado", expectedCash.coerceAtLeast(0L), navyColor),
+      ReportChartBar("Ef. Contado", countedCash.coerceAtLeast(0L), blueColor),
+    )
+
+    val doc = PdfDocument()
+    var pageNumber = 1
+    var page = doc.startPage(PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNumber).create())
+    var canvas = page.canvas
+
+    val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = Color.WHITE
+      textSize = 17f
+      typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+    }
+    val subWhitePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = Color.rgb(214, 228, 245)
+      textSize = 9.5f
+    }
+    val sectionPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = navyColor
+      textSize = 11.5f
+      typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+    }
+    val kpiLabelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = slateColor
+      textSize = 8.5f
+    }
+    val kpiValuePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      textSize = 12.5f
+      typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+    }
+    val cellPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = Color.rgb(15, 23, 42)
+      textSize = 8.5f
+    }
+    val boldCellPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = Color.rgb(15, 23, 42)
+      textSize = 8.5f
+      typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+    }
+    val headerCellPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = Color.WHITE
+      textSize = 8.5f
+      typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+    }
+    val mutedPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = slateColor
+      textSize = 8f
+    }
+    val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    val linePaint = Paint().apply {
+      color = borderColor
+      strokeWidth = 0.8f
+    }
+    val logoBitmap = decodeBrandLogo()
+
+    fun drawShiftPageHeader(pCanvas: Canvas, pNum: Int) {
+      bgPaint.color = navyColor
+      pCanvas.drawRect(0f, 0f, pageWidth.toFloat(), 94f, bgPaint)
+      var textLeft = margin
+      if (logoBitmap != null && logoBitmap.width > 0 && logoBitmap.height > 0) {
+        val logoSize = 48f
+        pCanvas.drawBitmap(logoBitmap, null, RectF(margin, 20f, margin + logoSize, 20f + logoSize), null)
+        textLeft = margin + logoSize + 12f
+      }
+      pCanvas.drawText("${config.businessName.take(36)} (${config.currencyCode})", textLeft, 30f, titlePaint)
+      pCanvas.drawText("Balance y Cierre de Turno #${shift.id}  •  Responsable: ${shift.username}", textLeft, 48f, subWhitePaint)
+      val closedStr = shift.closedAt?.let { Formatters.formatDateTime(it, df) } ?: "En curso"
+      pCanvas.drawText("Apertura: ${Formatters.formatDateTime(shift.openedAt, df)}   |   Cierre: $closedStr", textLeft, 65f, subWhitePaint)
+      pCanvas.drawText("Generado: ${Formatters.formatDateTime(System.currentTimeMillis(), df)}", textLeft, 80f, subWhitePaint)
+
+      pCanvas.drawText(
+        "Nexo Contable • Balance interno de turno (no fiscal) • Pág. $pNum",
+        margin,
+        pageHeight - 24f,
+        mutedPaint,
+      )
+    }
+
+    var y = 112f
+    fun ensureSpace(neededHeight: Float) {
+      if (y + neededHeight > pageHeight - 48f) {
+        doc.finishPage(page)
+        pageNumber++
+        page = doc.startPage(PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNumber).create())
+        canvas = page.canvas
+        drawShiftPageHeader(canvas, pageNumber)
+        y = 112f
+      }
+    }
+
+    fun drawStyledTable(
+      sectionTitle: String,
+      columns: List<String>,
+      weights: List<Float>,
+      rows: List<List<String>>,
+      highlightLastRow: Boolean = false,
+    ) {
+      if (rows.isEmpty()) return
+      ensureSpace(64f)
+      canvas.drawText(sectionTitle, margin, y, sectionPaint)
+      y += 10f
+
+      val totalWeight = weights.sum().coerceAtLeast(1f)
+      fun drawHdr() {
+        bgPaint.color = blueColor
+        canvas.drawRect(margin, y, pageWidth - margin, y + 22f, bgPaint)
+        var x = margin + 6f
+        columns.forEachIndexed { i, col ->
+          val w = (weights.getOrElse(i) { 1f } / totalWeight) * (contentWidth - 12f)
+          canvas.drawText(col.take(26), x, y + 14f, headerCellPaint)
+          x += w
+        }
+        y += 24f
+      }
+
+      drawHdr()
+      rows.forEachIndexed { idx, row ->
+        if (y > pageHeight - 54f) {
+          doc.finishPage(page)
+          pageNumber++
+          page = doc.startPage(PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNumber).create())
+          canvas = page.canvas
+          drawShiftPageHeader(canvas, pageNumber)
+          y = 112f
+          canvas.drawText("$sectionTitle (cont.)", margin, y, sectionPaint)
+          y += 10f
+          drawHdr()
+        }
+        val isLast = highlightLastRow && idx == rows.lastIndex
+        if (isLast) {
+          bgPaint.color = Color.rgb(226, 236, 249)
+          canvas.drawRect(margin, y - 2f, pageWidth - margin, y + 16f, bgPaint)
+        } else if (idx % 2 == 1) {
+          bgPaint.color = lightBgColor
+          canvas.drawRect(margin, y - 2f, pageWidth - margin, y + 16f, bgPaint)
+        }
+        var x = margin + 6f
+        val pToUse = if (isLast) boldCellPaint else cellPaint
+        row.forEachIndexed { colIdx, cell ->
+          val w = (weights.getOrElse(colIdx) { 1f } / totalWeight) * (contentWidth - 12f)
+          val maxChars = ((w / 4.8f).toInt()).coerceAtLeast(6)
+          canvas.drawText(cell.take(maxChars), x, y + 10f, pToUse)
+          x += w
+        }
+        canvas.drawLine(margin, y + 16f, pageWidth - margin, y + 16f, linePaint)
+        y += 18f
+      }
+      y += 14f
+    }
+
+    drawShiftPageHeader(canvas, pageNumber)
+
+    // KPI Grid (2 columns)
+    val colGap = 10f
+    val cardW = (contentWidth - colGap) / 2f
+    val cardH = 42f
+    kpis.chunked(2).forEach { pair ->
+      ensureSpace(cardH + 10f)
+      pair.forEachIndexed { idx, kpi ->
+        val left = margin + idx * (cardW + colGap)
+        bgPaint.color = lightBgColor
+        canvas.drawRoundRect(RectF(left, y, left + cardW, y + cardH), 6f, 6f, bgPaint)
+        canvas.drawText(kpi.label, left + 10f, y + 14f, kpiLabelPaint)
+        kpiValuePaint.color = kpi.colorHex
+        canvas.drawText(kpi.value, left + 10f, y + 32f, kpiValuePaint)
+      }
+      y += cardH + 8f
+    }
+    y += 8f
+
+    // Comparative Chart
+    ensureSpace(138f)
+    canvas.drawText("Comparativa Financiera del Turno", margin, y + 6f, sectionPaint)
+    y += 16f
+    val chartH = 108f
+    bgPaint.color = Color.rgb(249, 251, 254)
+    canvas.drawRoundRect(RectF(margin, y, pageWidth - margin, y + chartH), 8f, 8f, bgPaint)
+    val maxVal = chartBars.maxOf { kotlin.math.abs(it.amountCents) }.coerceAtLeast(1L)
+    val slotW = (contentWidth - 24f) / chartBars.size
+    val barW = (slotW * 0.52f).coerceAtMost(42f)
+    val baseLineY = y + chartH - 24f
+    val usableH = chartH - 42f
+    chartBars.forEachIndexed { index, bar ->
+      val cx = margin + 12f + slotW * index + slotW / 2f
+      val ratio = kotlin.math.abs(bar.amountCents).toFloat() / maxVal.toFloat()
+      val h = (ratio * usableH).coerceAtLeast(4f)
+      bgPaint.color = bar.colorHex
+      canvas.drawRoundRect(RectF(cx - barW / 2f, baseLineY - h, cx + barW / 2f, baseLineY), 4f, 4f, bgPaint)
+      val lbl = bar.label.take(12)
+      canvas.drawText(lbl, cx - (lbl.length * 2.1f), baseLineY + 13f, mutedPaint)
+    }
+    y += chartH + 18f
+
+    // 1. Accounting Summary Table
+    val summaryRows = mutableListOf(
+      listOf("Fondo inicial de caja", "Efectivo asignado al abrir", Formatters.formatMoney(shift.openingCashCents, sym)),
+      listOf("(+) Ventas en efectivo", "${shiftSales.count { it.sale.paymentMethod == PaymentMethod.CASH.label }} operaciones", Formatters.formatMoney(salesCash, sym)),
+      listOf("(+) Entradas manuales caja", "Ingresos manuales en efectivo", Formatters.formatMoney(manualIn, sym)),
+      listOf("(-) Gastos en efectivo", "Total gastos turno: ${Formatters.formatMoney(expensesTotal, sym)}", Formatters.formatMoney(expensesCash, sym)),
+      listOf("(-) Compras en efectivo", "Pagos de mercancía en efectivo", Formatters.formatMoney(purchaseCash, sym)),
+      listOf("(-) Salidas manuales caja", "Retiros manuales en efectivo", Formatters.formatMoney(manualOut, sym)),
+      listOf("(=) Efectivo esperado", "Saldo teórico en caja", Formatters.formatMoney(expectedCash, sym)),
+      listOf("(=) Efectivo contado", "Conteo físico reportado", Formatters.formatMoney(countedCash, sym)),
+      listOf(
+        "(=) Diferencia efectivo",
+        when {
+          cashDiff == 0L -> "Cuadrado sin diferencia"
+          cashDiff > 0L -> "Sobrante en caja"
+          else -> "Faltante en caja"
+        },
+        Formatters.formatMoney(cashDiff, sym, includeSign = true),
+      ),
+    )
+    if (totalDigital > 0L || reportedTransfers > 0L) {
+      summaryRows += listOf(
+        "Transferencias / Transfermóvil",
+        "Sistema ${Formatters.formatMoney(expectedTransfers, sym)} | Rep. ${Formatters.formatMoney(reportedTransfers, sym)}",
+        "Dif. ${Formatters.formatMoney(transferDiff, sym, includeSign = true)}",
+      )
+    }
+    if (salesCard > 0L) {
+      summaryRows += listOf("Ventas con Tarjeta", "Cobros registrados por tarjeta", Formatters.formatMoney(salesCard, sym))
+    }
+    if (writeOffCents != 0L || stockDiffCents != 0L) {
+      summaryRows += listOf(
+        "Bajas y ajuste inventario",
+        "Impacto al costo promedio",
+        Formatters.formatMoney(if (stockDiffCents != 0L) stockDiffCents else -writeOffCents, sym, includeSign = true),
+      )
+    }
+    drawStyledTable(
+      sectionTitle = "Resumen Contable del Turno",
+      columns = listOf("Concepto", "Detalle", "Monto"),
+      weights = listOf(1.6f, 2.2f, 1.2f),
+      rows = summaryRows,
+      highlightLastRow = false,
+    )
+
+    // 2. Denominations Breakdown Table (if bill counter used)
+    val denomArray = runCatching { JSONArray(shift.denominationBreakdownJson) }.getOrNull()
+    if (denomArray != null && denomArray.length() > 0) {
+      val denomRows = (0 until denomArray.length()).mapNotNull { idx ->
+        val o = denomArray.optJSONObject(idx) ?: return@mapNotNull null
+        val qty = o.optInt("qty", 0)
+        if (qty <= 0) return@mapNotNull null
+        val label = o.optString("label", "")
+        val valCents = o.optLong("valueCents", 0L)
+        listOf(label, "$qty", Formatters.formatMoney(valCents * qty.toLong(), sym))
+      }
+      if (denomRows.isNotEmpty()) {
+        drawStyledTable(
+          sectionTitle = "Arqueo de Billetes y Monedas",
+          columns = listOf("Denominación", "Cantidad", "Subtotal"),
+          weights = listOf(2.0f, 1.0f, 1.3f),
+          rows = denomRows,
+        )
+      }
+    }
+
+    // 3. Detailed Operations Table (Sales, Expenses, Purchases, Write-offs)
+    val opRows = mutableListOf<List<String>>()
+    shiftSales.forEach { s ->
+      opRows += listOf(
+        Formatters.formatDateTime(s.sale.timestamp, df),
+        "Venta ${s.sale.receiptNumber}",
+        s.sale.paymentMethod,
+        Formatters.formatMoney(s.sale.totalCents, sym, includeSign = true),
+      )
+    }
+    shiftExpenses.forEach { e ->
+      opRows += listOf(
+        Formatters.formatDate(e.expenseDate, df),
+        "Gasto: ${e.concept}",
+        e.paymentMethod,
+        Formatters.formatMoney(-e.amountCents, sym, includeSign = true),
+      )
+    }
+    shiftPurchases.forEach { p ->
+      opRows += listOf(
+        Formatters.formatDate(p.purchase.purchaseDate, df),
+        "Compra ${p.purchase.invoiceNumber} (${p.purchase.supplierName})",
+        p.purchase.paymentMethod,
+        Formatters.formatMoney(-p.purchase.totalCents, sym, includeSign = true),
+      )
+    }
+    shiftWriteOffs.forEach { m ->
+      val impact = (m.quantityDelta * m.unitCostCents.toDouble()).toLong()
+      opRows += listOf(
+        Formatters.formatDateTime(m.timestamp, df),
+        "${m.productNameSnapshot} (${Formatters.formatQuantity(m.quantityDelta)})",
+        m.reason,
+        Formatters.formatMoney(impact, sym, includeSign = true),
+      )
+    }
+    if (opRows.isNotEmpty()) {
+      drawStyledTable(
+        sectionTitle = "Movimientos y Operaciones del Turno",
+        columns = listOf("Fecha", "Operación / Concepto", "Canal / Motivo", "Monto"),
+        weights = listOf(1.1f, 1.9f, 1.2f, 1.0f),
+        rows = opRows,
+      )
+    }
+
+    if (shift.notes.isNotBlank()) {
+      ensureSpace(32f)
+      canvas.drawText("Observaciones del turno: ${shift.notes.take(92)}", margin, y, mutedPaint)
+    }
+
+    logoBitmap?.recycle()
+    doc.finishPage(page)
+    FileOutputStream(outFile).use { doc.writeTo(it) }
+    outFile
+  }
+
+  /** PDF sencillo de respaldo con soporte multipagina seguro. */
   suspend fun generateSimplePdf(title: String, lines: List<String>): File = withContext(Dispatchers.IO) {
     val dir = File(context.cacheDir, "pdfs").apply { mkdirs() }
     val out = File(dir, "Nexo_${title.lowercase().replace(' ', '_')}_${System.currentTimeMillis()}.pdf")

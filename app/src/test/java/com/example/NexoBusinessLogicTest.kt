@@ -1153,5 +1153,114 @@ class NexoBusinessLogicTest {
     val shift2 = repository.getShift(shift2Id)!!
     assertEquals(0L, shift2.openingCashCents)
   }
+
+  @Test
+  fun `reopenLastShift reverts closing stock adjustments, restores active shift, and generates balance-style shift PDF`() = runBlocking {
+    repository.setupBusinessAndAdmin(
+      businessName = "Comercial Reapertura",
+      ownerName = "Elena",
+      username = "admin",
+      password = "1234",
+      currencyCode = "CUP",
+      currencySymbol = "CUP ",
+      initialCashCents = 20_000L,
+    ).getOrThrow()
+
+    val shift1Id = repository.openShift(20_000L, "Turno 1", "admin").getOrThrow()
+    val prod = repository.saveProduct(
+      existingId = null,
+      code = "REOP-01",
+      name = "Jugo Naranja",
+      description = "",
+      category = "Bebidas",
+      costPriceCents = 500L,
+      salePriceCents = 1_000L,
+      initialStock = 10.0,
+      minStock = 2.0,
+      performedBy = "admin",
+    ).getOrThrow()
+
+    // Mid-shift write-off (1 unit) and sale (2 units) -> remaining stock 7.0
+    repository.recordInventoryMovement(
+      productId = prod.id,
+      type = MovementType.LOSS,
+      quantity = 1.0,
+      reason = "MERMA - Envase roto",
+      performedBy = "admin",
+      unitCostCents = prod.costPriceCents,
+      timestamp = System.currentTimeMillis() - 5_000L,
+      referenceType = "CUADRE_TURNO",
+      referenceId = shift1Id,
+    ).getOrThrow()
+    repository.confirmSale(
+      lines = listOf(SaleCartLine(prod.id, 2.0)),
+      discountCents = 0L,
+      paymentMethod = PaymentMethod.CASH,
+      amountPaidCents = 2_000L,
+      notes = "",
+      performedBy = "admin",
+    ).getOrThrow()
+    assertEquals(7.0, db.productDao().getById(prod.id)!!.stock, 0.001)
+
+    // Close shift 1 with closing stock count = 5.0 (2.0 extra closing adjustment)
+    repository.closeShift(
+      shiftId = shift1Id,
+      countedCashCents = 22_000L,
+      breakdownJson = "[]",
+      notes = "Cierre inicial",
+      username = "admin",
+      stockDifferenceCents = -1_000L,
+      reportedTransferCents = 0L,
+      stockAdjustments = listOf(com.example.data.repository.ShiftStockAdjustment(prod.id, 5.0)),
+    ).getOrThrow()
+    assertEquals(5.0, db.productDao().getById(prod.id)!!.stock, 0.001)
+
+    // Generate Balance-style Shift Report PDF for closed shift 1
+    val closedShift = repository.getShift(shift1Id)!!
+    val shiftPdf = pdfGenerator.generateShiftReportPdf(
+      shift = closedShift,
+      config = repository.getBusinessConfig()!!,
+      sales = repository.salesFlow.first(),
+      purchases = repository.purchasesFlow.first(),
+      expenses = repository.expensesFlow.first(),
+      cashMovements = repository.cashMovementsFlow.first(),
+      inventoryMovements = repository.movementsFlow.first(),
+    )
+    assertTrue(shiftPdf.exists() && shiftPdf.readText().startsWith("%PDF-"))
+
+    // Reopening shift 1 succeeds, restores active shift, reverts only closing adjustment (back to 7.0), keeps mid-shift write-off
+    repository.reopenLastShift(shift1Id, "admin").getOrThrow()
+    val reopened = repository.getShift(shift1Id)!!
+    assertEquals(null, reopened.closedAt)
+    assertEquals(shift1Id, db.workShiftDao().getActive()?.id)
+    assertEquals(7.0, db.productDao().getById(prod.id)!!.stock, 0.001)
+
+    // Cannot open or reopen another shift while active shift exists, and cannot reopen older shift once a newer one closes
+    repository.closeShift(
+      shiftId = shift1Id,
+      countedCashCents = 22_000L,
+      breakdownJson = "[]",
+      notes = "Cierre definitivo",
+      username = "admin",
+      stockDifferenceCents = 0L,
+      reportedTransferCents = 0L,
+      stockAdjustments = emptyList(),
+    ).getOrThrow()
+    val shift2Id = repository.openShift(22_000L, "Turno 2", "admin").getOrThrow()
+    assertTrue(repository.reopenLastShift(shift1Id, "admin").isFailure)
+
+    repository.closeShift(
+      shiftId = shift2Id,
+      countedCashCents = 22_000L,
+      breakdownJson = "[]",
+      notes = "Cierre 2",
+      username = "admin",
+      stockDifferenceCents = 0L,
+      reportedTransferCents = 0L,
+      stockAdjustments = emptyList(),
+    ).getOrThrow()
+    assertTrue(repository.reopenLastShift(shift1Id, "admin").isFailure)
+    assertTrue(repository.reopenLastShift(shift2Id, "admin").isSuccess)
+  }
 }
 

@@ -126,6 +126,7 @@ fun ShiftCloseScreen(
     stockAdjustments: List<ShiftStockAdjustment>,
     onDone: () -> Unit,
   ) -> Unit,
+  onReopenShift: (shiftId: Long, onDone: () -> Unit) -> Unit = { _, _ -> },
   onPrintTicket: (Long) -> Unit,
   onSharePdf: (Long) -> Unit,
 ) {
@@ -145,6 +146,8 @@ fun ShiftCloseScreen(
   var showExpenseDialog by remember { mutableStateOf(false) }
   var showAdjustDialog by remember { mutableStateOf(false) }
   var showAllProducts by remember { mutableStateOf(false) }
+  var showDiscrepancyConfirm by remember { mutableStateOf(false) }
+  var pendingReopenShiftId by remember { mutableStateOf<Long?>(null) }
   var closedShiftId by remember { mutableStateOf<Long?>(null) }
 
   val downloadLauncher = rememberLauncherForActivityResult(
@@ -188,7 +191,7 @@ fun ShiftCloseScreen(
               modifier = Modifier.weight(1f),
             ) { Text("Imprimir", maxLines = 1) }
             OutlinedButton(
-              onClick = { downloadLauncher.launch("turno_$id.pdf") },
+              onClick = { downloadLauncher.launch("balance_turno_$id.pdf") },
               enabled = !isBusy,
               modifier = Modifier.weight(1f),
             ) { Text("PDF", maxLines = 1) }
@@ -206,8 +209,40 @@ fun ShiftCloseScreen(
     )
   }
 
+  pendingReopenShiftId?.let { reopenId ->
+    AlertDialog(
+      onDismissRequest = { pendingReopenShiftId = null },
+      title = { Text("¿Reabrir turno #$reopenId?") },
+      text = {
+        Text(
+          "El último turno cerrado volverá a estar activo para corregir ventas, gastos, conteos o bajas pendientes. " +
+            "Si al cerrarlo se aplicaron ajustes de inventario, se revertirán automáticamente."
+        )
+      },
+      confirmButton = {
+        Button(
+          onClick = {
+            onReopenShift(reopenId) {
+              pendingReopenShiftId = null
+              showPreview = false
+            }
+          },
+          enabled = !isBusy,
+          modifier = Modifier.testTag("shift_reopen_confirm_button"),
+        ) { Text("Sí, reabrir turno") }
+      },
+      dismissButton = {
+        TextButton(onClick = { pendingReopenShiftId = null }) { Text("Cancelar") }
+      },
+    )
+  }
+
   if (activeShift == null) {
-    val recentClosed = remember(workShifts) { workShifts.filter { it.closedAt != null }.take(5) }
+    val recentClosed = remember(workShifts) {
+      workShifts.filter { it.closedAt != null }
+        .sortedByDescending { it.closedAt ?: it.openedAt }
+        .take(10)
+    }
     Scaffold(
       contentWindowInsets = WindowInsets(0),
       topBar = {
@@ -242,7 +277,7 @@ fun ShiftCloseScreen(
         if (recentClosed.isNotEmpty()) {
           HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
           Text("Últimos cierres de turno", style = MaterialTheme.typography.titleMedium)
-          recentClosed.forEach { past ->
+          recentClosed.forEachIndexed { index, past ->
             Card(
               shape = MaterialTheme.shapes.small,
               colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -279,7 +314,7 @@ fun ShiftCloseScreen(
                   OutlinedButton(
                     onClick = {
                       closedShiftId = past.id
-                      downloadLauncher.launch("turno_${past.id}.pdf")
+                      downloadLauncher.launch("balance_turno_${past.id}.pdf")
                     },
                     enabled = !isBusy,
                     modifier = Modifier.weight(1f),
@@ -296,6 +331,15 @@ fun ShiftCloseScreen(
                     Icon(Icons.Outlined.Share, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
                     Text("Compartir", maxLines = 1)
+                  }
+                }
+                if (index == 0 && state.licenseStatus.canWrite) {
+                  OutlinedButton(
+                    onClick = { pendingReopenShiftId = past.id },
+                    enabled = !isBusy,
+                    modifier = Modifier.fillMaxWidth().testTag("shift_reopen_last_button"),
+                  ) {
+                    Text("Reabrir último turno")
                   }
                 }
               }
@@ -674,41 +718,87 @@ fun ShiftCloseScreen(
         modifier = Modifier.fillMaxWidth(),
       )
 
+      fun submitCloseShift() {
+        val breakdown = JSONArray().apply {
+          denoms.forEach { d ->
+            val n = counts[d.id] ?: 0
+            if (n > 0) {
+              put(JSONObject().apply {
+                put("label", d.label)
+                put("valueCents", d.valueCents)
+                put("qty", n)
+              })
+            }
+          }
+        }.toString()
+        val adjustmentsToApply = if (applyInventoryAdjustments) {
+          stockDiffs.map { (p, realStock, _) -> ShiftStockAdjustment(productId = p.id, realStock = realStock) }
+        } else {
+          emptyList()
+        }
+        onCloseShift(
+          shift.id,
+          counted,
+          breakdown,
+          notes,
+          stockValueCents,
+          transferCents,
+          adjustmentsToApply,
+        ) {
+          closedShiftId = shift.id
+          showPreview = true
+        }
+      }
+
+      val discrepancyLines = buildList {
+        if (cashDiff < 0L) add("• Efectivo: Faltante de ${Formatters.formatMoney(abs(cashDiff), sym)}")
+        if (cashDiff > 0L) add("• Efectivo: Sobrante de ${Formatters.formatMoney(cashDiff, sym)}")
+        if ((expectedTransfers > 0L || transferCents > 0L) && transferDiff != 0L) {
+          val lbl = if (transferDiff < 0L) "Faltante" else "Sobrante"
+          add("• Transferencias: $lbl de ${Formatters.formatMoney(abs(transferDiff), sym)}")
+        }
+        if (missingUnits > 0.0001) add("• Mercancía: Faltante de ${Formatters.formatQuantity(missingUnits)} unidades")
+        if (excessUnits > 0.0001) add("• Mercancía: Sobrante de ${Formatters.formatQuantity(excessUnits)} unidades")
+      }
+
       Button(
         onClick = {
-          val breakdown = JSONArray().apply {
-            denoms.forEach { d ->
-              val n = counts[d.id] ?: 0
-              if (n > 0) {
-                put(JSONObject().apply {
-                  put("label", d.label)
-                  put("valueCents", d.valueCents)
-                  put("qty", n)
-                })
-              }
-            }
-          }.toString()
-          val adjustmentsToApply = if (applyInventoryAdjustments) {
-            stockDiffs.map { (p, realStock, _) -> ShiftStockAdjustment(productId = p.id, realStock = realStock) }
+          if (discrepancyLines.isNotEmpty()) {
+            showDiscrepancyConfirm = true
           } else {
-            emptyList()
-          }
-          onCloseShift(
-            shift.id,
-            counted,
-            breakdown,
-            notes,
-            stockValueCents,
-            transferCents,
-            adjustmentsToApply,
-          ) {
-            closedShiftId = shift.id
-            showPreview = true
+            submitCloseShift()
           }
         },
         enabled = !isBusy,
         modifier = Modifier.fillMaxWidth().height(52.dp).testTag("shift_confirm_close_button"),
       ) { Text("Confirmar cierre") }
+
+      if (showDiscrepancyConfirm) {
+        AlertDialog(
+          onDismissRequest = { showDiscrepancyConfirm = false },
+          title = { Text("¿Estás seguro que deseas cerrar?") },
+          text = {
+            Text(
+              "Hay un faltante o un sobrante en el cuadre:\n\n" +
+                discrepancyLines.joinToString("\n") +
+                "\n\n¿Deseas confirmar el cierre de turno de todas formas?"
+            )
+          },
+          confirmButton = {
+            Button(
+              onClick = {
+                showDiscrepancyConfirm = false
+                submitCloseShift()
+              },
+              enabled = !isBusy,
+              modifier = Modifier.testTag("shift_discrepancy_confirm_button"),
+            ) { Text("Sí, cerrar turno") }
+          },
+          dismissButton = {
+            TextButton(onClick = { showDiscrepancyConfirm = false }) { Text("Revisar") }
+          },
+        )
+      }
 
       Spacer(Modifier.height(16.dp))
     }

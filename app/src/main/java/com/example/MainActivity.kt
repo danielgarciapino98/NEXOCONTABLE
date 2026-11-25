@@ -502,6 +502,7 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
                     onDownloadPdf = viewModel::saveShiftPdfToUri,
                     onBack = { navController.popBackStack() },
                     onCloseShift = viewModel::closeShift,
+                    onReopenShift = viewModel::reopenLastShift,
                     onPrintTicket = viewModel::printShiftTicket,
                     onSharePdf = viewModel::shareShiftPdf,
                   )

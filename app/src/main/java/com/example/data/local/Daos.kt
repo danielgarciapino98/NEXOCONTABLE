@@ -114,6 +114,9 @@ interface InventoryMovementDao {
   @Insert(onConflict = OnConflictStrategy.REPLACE)
   suspend fun insertAll(movements: List<InventoryMovementEntity>)
 
+  @Query("DELETE FROM inventory_movements WHERE referenceType = 'CUADRE_TURNO' AND referenceId = :shiftId AND timestamp = :timestamp")
+  suspend fun deleteShiftClosingMovements(shiftId: Long, timestamp: Long)
+
   @Query("DELETE FROM inventory_movements")
   suspend fun deleteAll()
 }
@@ -317,6 +320,9 @@ interface CashAuditDao {
   @Insert(onConflict = OnConflictStrategy.REPLACE)
   suspend fun insertAll(audits: List<CashAuditEntity>)
 
+  @Query("DELETE FROM cash_audits WHERE auditDate = :timestamp AND createdAt = :timestamp")
+  suspend fun deleteByTimestamp(timestamp: Long)
+
   @Query("DELETE FROM cash_audits")
   suspend fun deleteAll()
 }
@@ -365,6 +371,9 @@ interface WorkShiftDao {
 
   @Query("SELECT COUNT(*) FROM work_shifts")
   suspend fun countAll(): Int
+
+  @Query("SELECT * FROM work_shifts WHERE closedAt IS NOT NULL ORDER BY closedAt DESC, id DESC LIMIT 1")
+  suspend fun getLatestClosed(): WorkShiftEntity?
 
   @Query("SELECT * FROM work_shifts WHERE id = :id LIMIT 1")
   suspend fun getById(id: Long): WorkShiftEntity?

@@ -103,15 +103,13 @@ class ExampleRobolectricTest {
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("finance_open_audits_button").performSemanticsAction(SemanticsActions.OnClick)
     composeTestRule.waitUntil(timeoutMillis = 5_000) {
-      composeTestRule.onAllNodesWithTag("audits_tab_accounts").fetchSemanticsNodes().isNotEmpty()
+      composeTestRule.onAllNodesWithTag("add_payment_account_button").fetchSemanticsNodes().isNotEmpty()
     }
     composeTestRule.mainClock.advanceTimeBy(1_000)
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("add_payment_account_button").assertIsDisplayed()
-    composeTestRule.onNodeWithTag("audits_tab_cash").performClick()
-    composeTestRule.waitForIdle()
-    composeTestRule.onNodeWithTag("audits_tab_inventory").performClick()
-    composeTestRule.waitForIdle()
+    assertTrue(composeTestRule.onAllNodesWithTag("audits_tab_cash").fetchSemanticsNodes().isEmpty())
+    assertTrue(composeTestRule.onAllNodesWithTag("audits_tab_inventory").fetchSemanticsNodes().isEmpty())
 
     composeTestRule.onNodeWithTag("audits_back_button").performClick()
     composeTestRule.waitForIdle()
@@ -187,9 +185,15 @@ class ExampleRobolectricTest {
     composeTestRule.onNodeWithTag("shift_writeoff_$productId").performScrollTo().performTextReplacement("2")
     composeTestRule.waitForIdle()
 
-    // Count 500.00 CUP cash and confirm close
+    // Count 500.00 CUP cash and confirm close -> triggers discrepancy confirmation dialog due to 2 bajas
     composeTestRule.onNodeWithTag("shift_cash_counted_input").performScrollTo().performTextReplacement("500.00")
     composeTestRule.onNodeWithTag("shift_confirm_close_button").performScrollTo().performClick()
+
+    composeTestRule.waitUntil(timeoutMillis = 5_000) {
+      composeTestRule.onAllNodesWithTag("shift_discrepancy_confirm_button").fetchSemanticsNodes().isNotEmpty()
+    }
+    composeTestRule.onNodeWithText("¿Estás seguro que deseas cerrar?").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("shift_discrepancy_confirm_button").performClick()
 
     composeTestRule.waitUntil(timeoutMillis = 5_000) {
       composeTestRule.onAllNodesWithText("Turno cerrado #", substring = true).fetchSemanticsNodes().isNotEmpty()
@@ -199,6 +203,22 @@ class ExampleRobolectricTest {
 
     val updatedStock = runBlocking { app.container.database.productDao().getById(productId)?.stock }
     assertTrue(updatedStock != null && kotlin.math.abs(updatedStock - 8.0) < 0.001)
+
+    // Reopen last closed shift from shift history and verify stock is restored
+    composeTestRule.waitUntil(timeoutMillis = 5_000) {
+      composeTestRule.onAllNodesWithTag("shift_reopen_last_button").fetchSemanticsNodes().isNotEmpty()
+    }
+    composeTestRule.onNodeWithTag("shift_reopen_last_button").performScrollTo().performClick()
+    composeTestRule.waitUntil(timeoutMillis = 5_000) {
+      composeTestRule.onAllNodesWithTag("shift_reopen_confirm_button").fetchSemanticsNodes().isNotEmpty()
+    }
+    composeTestRule.onNodeWithTag("shift_reopen_confirm_button").performClick()
+    composeTestRule.waitUntil(timeoutMillis = 5_000) {
+      composeTestRule.onAllNodesWithTag("shift_confirm_close_button").fetchSemanticsNodes().isNotEmpty()
+    }
+
+    val restoredStock = runBlocking { app.container.database.productDao().getById(productId)?.stock }
+    assertTrue(restoredStock != null && kotlin.math.abs(restoredStock - 10.0) < 0.001)
   }
 }
 
