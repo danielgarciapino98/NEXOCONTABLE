@@ -251,7 +251,6 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
         val currentDestination = backStackEntry?.destination
         val isAuditsRoute = currentDestination?.route == NexoRoutes.AUDITS
         LaunchedEffect(currentDestination?.route) {
-          scanBuffer.setLength(0)
           viewModel.setCurrentRoute(currentDestination?.route ?: NexoRoutes.DASHBOARD)
         }
 
