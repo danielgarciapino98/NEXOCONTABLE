@@ -108,6 +108,7 @@ fun AuditsScreen(
     topBar = {
       TopAppBar(
         title = { Text("Cuentas bancarias y QR") },
+        windowInsets = WindowInsets(0),
         navigationIcon = {
           IconButton(onClick = onBack, modifier = Modifier.testTag("audits_back_button")) {
             Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Volver")
@@ -153,7 +154,7 @@ private fun CashAuditTab(
     state.purchases,
     state.expenses,
     state.cashMovements,
-    state.config?.initialCashBalanceCents,
+    config.initialCashBalanceCents,
   ) {
     onComputeCashSnapshot()
   }

@@ -50,6 +50,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -295,7 +296,14 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
                           contentDescription = item.label,
                         )
                       },
-                      label = { Text(item.label, maxLines = 1) },
+                      label = {
+                        Text(
+                          item.label,
+                          maxLines = 1,
+                          softWrap = false,
+                          overflow = TextOverflow.Ellipsis,
+                        )
+                      },
                       modifier = Modifier.testTag(item.testTag),
                     )
                   }

@@ -269,7 +269,7 @@ fun BarcodeScannerDialog(
                 modifier = Modifier.testTag("scanner_zoom_button"),
               ) {
                 Text(
-                  text = "Zoom ${zoomRatio.toInt()}x" + if (zoomRatio % 1f != 0f) "" else "",
+                  text = if (zoomRatio % 1f == 0f) "Zoom ${zoomRatio.toInt()}x" else "Zoom ${zoomRatio}x",
                   color = Color.White,
                   style = MaterialTheme.typography.labelSmall,
                 )
@@ -359,7 +359,7 @@ fun BarcodeScannerDialog(
                       fontWeight = FontWeight.Bold,
                     )
                     Text(
-                      text = "${scannedProduct.code} �?� ${Formatters.formatMoney(scannedProduct.salePriceCents, currencySymbol)}",
+                      text = "${scannedProduct.code} • ${Formatters.formatMoney(scannedProduct.salePriceCents, currencySymbol)}",
                       style = MaterialTheme.typography.bodySmall,
                     )
                   }
@@ -374,7 +374,7 @@ fun BarcodeScannerDialog(
                   Text(
                     text = "Ya en carrito: ${Formatters.formatQuantity(inCartQty)} uds.",
                     style = MaterialTheme.typography.labelSmall,
-                    color = nexo.navy,
+                    color = MaterialTheme.colorScheme.onSurface,
                   )
                 }
 
@@ -448,7 +448,7 @@ fun BarcodeScannerDialog(
                   Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Outlined.CheckCircle, contentDescription = null, tint = nexo.profit, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text(statusFeedback!!, style = MaterialTheme.typography.labelSmall, color = nexo.navy)
+                    Text(statusFeedback!!, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface)
                   }
                 }
               }
@@ -686,4 +686,3 @@ private fun MlKitCameraView(
 
   AndroidView(factory = { previewView }, modifier = Modifier.fillMaxSize())
 }
-

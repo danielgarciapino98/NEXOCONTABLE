@@ -50,6 +50,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
@@ -68,6 +69,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -645,7 +647,8 @@ private fun SettingsTab(
               )
             }
           }
-          Text("Ver / Activar", style = MaterialTheme.typography.labelLarge, color = nexo.mediumBlue)
+          Spacer(Modifier.width(8.dp))
+          Text("Ver / Activar", style = MaterialTheme.typography.labelLarge, color = nexo.mediumBlue, maxLines = 1)
         }
       }
     }
@@ -1014,7 +1017,7 @@ private fun SettingsTab(
       title = { Text("Nexo Contable — Información legal") },
       text = {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-          TabRow(selectedTabIndex = legalTab) {
+          ScrollableTabRow(selectedTabIndex = legalTab, edgePadding = 8.dp) {
             legalTabs.forEachIndexed { index, label ->
               Tab(
                 selected = legalTab == index,
@@ -1038,7 +1041,13 @@ private fun SettingsTab(
     AlertDialog(
       onDismissRequest = { showTestPreview = false },
       title = { Text("Vista previa del ticket") },
-      text = { Text(TicketPrinter.testPreview(config), style = MaterialTheme.typography.bodySmall) },
+      text = {
+        Text(
+          text = TicketPrinter.testPreview(config),
+          style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+          modifier = Modifier.verticalScroll(rememberScrollState()),
+        )
+      },
       confirmButton = {
         TextButton(onClick = {
           showTestPreview = false

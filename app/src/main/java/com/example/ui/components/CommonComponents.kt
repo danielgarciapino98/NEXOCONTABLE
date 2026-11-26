@@ -203,6 +203,8 @@ fun StatusPill(
       style = MaterialTheme.typography.labelSmall,
       color = color,
       fontWeight = FontWeight.SemiBold,
+      maxLines = 1,
+      overflow = TextOverflow.Ellipsis,
       modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
     )
   }

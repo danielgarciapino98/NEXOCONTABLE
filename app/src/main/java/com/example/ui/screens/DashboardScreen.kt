@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -148,7 +149,7 @@ fun DashboardScreen(
     nexo.loss,
     nexo.warning,
     nexo.mediumBlue,
-    nexo.navy,
+    MaterialTheme.colorScheme.tertiary,
     Color(0xFF7C3AED),
     Color(0xFF0D9488),
     Color(0xFF64748B),
@@ -242,7 +243,7 @@ fun DashboardScreen(
             if (state.licenseStatus.canWrite) {
               Button(
                 onClick = onCloseShiftRequested,
-                modifier = Modifier.fillMaxWidth().height(46.dp).testTag("dashboard_close_shift_button"),
+                modifier = Modifier.fillMaxWidth().height(48.dp).testTag("dashboard_close_shift_button"),
               ) { Text("Cerrar turno") }
             }
           } else {
@@ -253,13 +254,13 @@ fun DashboardScreen(
             if (state.licenseStatus.canWrite) {
               Button(
                 onClick = { showOpenShift = true },
-                modifier = Modifier.fillMaxWidth().height(46.dp).testTag("dashboard_open_shift_button"),
+                modifier = Modifier.fillMaxWidth().height(48.dp).testTag("dashboard_open_shift_button"),
               ) { Text("Abrir turno") }
             }
             if (workShifts.any { it.closedAt != null }) {
               OutlinedButton(
                 onClick = onCloseShiftRequested,
-                modifier = Modifier.fillMaxWidth().height(44.dp).testTag("dashboard_shift_history_button"),
+                modifier = Modifier.fillMaxWidth().height(48.dp).testTag("dashboard_shift_history_button"),
               ) { Text("Historial de turnos") }
             }
           }
@@ -346,7 +347,9 @@ fun DashboardScreen(
     // Period Filter Chips
     item {
       Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+          .fillMaxWidth()
+          .horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
       ) {
@@ -359,7 +362,7 @@ fun DashboardScreen(
           FilterChip(
             selected = period == option,
             onClick = { onSelectPeriod(option) },
-            label = { Text(option.label) },
+            label = { Text(option.label, maxLines = 1) },
             colors = FilterChipDefaults.filterChipColors(
               selectedContainerColor = nexo.mediumBlue,
               selectedLabelColor = Color.White,
@@ -397,7 +400,7 @@ fun DashboardScreen(
             value = Formatters.formatMoney(purchasesTotal, sym),
             subtitle = "${periodPurchases.size} registros",
             icon = Icons.Outlined.ShoppingBag,
-            accentColor = nexo.navy,
+            accentColor = MaterialTheme.colorScheme.tertiary,
             modifier = Modifier.weight(1f),
           )
           KpiCard(
@@ -436,34 +439,58 @@ fun DashboardScreen(
             Row(
               modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
               horizontalArrangement = Arrangement.SpaceBetween,
-              verticalAlignment = Alignment.CenterVertically,
+              verticalAlignment = Alignment.Top,
             ) {
               Column(modifier = Modifier.weight(1f)) {
-                Text("Efectivo físico", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                  "Efectivo físico",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
                 Text(
                   text = Formatters.formatMoney(physicalCash, sym),
                   style = MaterialTheme.typography.labelLarge,
                   fontWeight = FontWeight.Bold,
                   color = if (physicalCash >= 0L) nexo.profit else nexo.loss,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
                 )
               }
               Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("Bancos / Transfermóvil", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                  "Bancos / TM",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
                 Text(
                   text = Formatters.formatMoney(digitalAndBank, sym),
                   style = MaterialTheme.typography.labelLarge,
                   fontWeight = FontWeight.Bold,
                   color = nexo.mediumBlue,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
                 )
               }
               if (accountsPayableAll > 0L) {
                 Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.End) {
-                  Text("Por pagar", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                  Text(
+                    "Por pagar",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
                   Text(
                     text = Formatters.formatMoney(accountsPayableAll, sym),
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.Bold,
                     color = nexo.loss,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                   )
                 }
               }
@@ -515,7 +542,7 @@ fun DashboardScreen(
         title = "Balance Operativo (${period.label})",
         data = listOf(
           BarChartDatum("Ventas", salesTotal, nexo.mediumBlue, Formatters.formatMoney(salesTotal, sym)),
-          BarChartDatum("Compras", purchasesTotal, nexo.navy, Formatters.formatMoney(purchasesTotal, sym)),
+          BarChartDatum("Compras", purchasesTotal, MaterialTheme.colorScheme.tertiary, Formatters.formatMoney(purchasesTotal, sym)),
           BarChartDatum("Gastos", expensesTotal, nexo.loss, Formatters.formatMoney(expensesTotal, sym)),
           BarChartDatum(
             "Ganancia",

@@ -198,9 +198,9 @@ private fun UnifiedFinanceScreen(
             Button(
               onClick = { showNewPurchase = true },
               enabled = !isBusy,
-              modifier = Modifier.fillMaxWidth().height(44.dp),
+              modifier = Modifier.fillMaxWidth().height(48.dp),
             ) {
-              Text("Nueva entrada")
+              Text("Nueva entrada", maxLines = 1)
             }
           }
         }
@@ -212,8 +212,8 @@ private fun UnifiedFinanceScreen(
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
           Text("Gastos", style = MaterialTheme.typography.titleMedium)
           if (canWrite) {
-            Button(onClick = { showNewExpense = true }, enabled = !isBusy, modifier = Modifier.fillMaxWidth()) {
-              Text("Registrar gasto")
+            Button(onClick = { showNewExpense = true }, enabled = !isBusy, modifier = Modifier.fillMaxWidth().height(48.dp)) {
+              Text("Registrar gasto", maxLines = 1)
             }
           }
           state.expenses.take(3).forEach { e ->
@@ -229,8 +229,8 @@ private fun UnifiedFinanceScreen(
           Text("Cuentas bancarias y QR", style = MaterialTheme.typography.titleMedium)
           OutlinedButton(
             onClick = { onOpenAudits(2) },
-            modifier = Modifier.fillMaxWidth().testTag("finance_open_audits_button"),
-          ) { Text("Cuentas bancarias y QR") }
+            modifier = Modifier.fillMaxWidth().height(48.dp).testTag("finance_open_audits_button"),
+          ) { Text("Cuentas bancarias y QR", maxLines = 1) }
         }
       }
     }
@@ -663,7 +663,7 @@ private fun NewPurchaseDialog(
           listOf(
             PaymentMethod.CASH to "Efectivo",
             PaymentMethod.TRANSFER to "Transferencia",
-            PaymentMethod.OWNER to "capital+",
+            PaymentMethod.OWNER to "Capital+",
           ).forEach { (method, label) ->
             FilterChip(selected = selectedMethod == method, onClick = { selectedMethod = method }, label = { Text(label) })
           }

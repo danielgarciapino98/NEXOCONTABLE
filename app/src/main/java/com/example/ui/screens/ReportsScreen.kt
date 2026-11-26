@@ -186,7 +186,7 @@ fun ReportsScreen(
               contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
               modifier = Modifier.weight(1f),
             ) {
-              Text(period.label)
+              Text(period.label, maxLines = 1)
             }
           }
         }

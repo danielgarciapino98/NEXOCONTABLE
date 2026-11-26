@@ -180,7 +180,7 @@ fun AuthScreen(
                   ExposedDropdownMenuBox(
                     expanded = currencyExpanded,
                     onExpandedChange = { currencyExpanded = !currencyExpanded },
-                    modifier = Modifier.weight(1.2f),
+                    modifier = Modifier.weight(1.35f),
                   ) {
                     OutlinedTextField(
                       value = selectedCurrency.label,

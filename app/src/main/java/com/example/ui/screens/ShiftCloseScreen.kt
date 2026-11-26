@@ -8,6 +8,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -66,6 +67,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.core.Formatters
 import com.example.core.TicketPrinter
@@ -188,18 +190,21 @@ fun ShiftCloseScreen(
             OutlinedButton(
               onClick = { onPrintTicket(id) },
               enabled = !isBusy,
+              contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
               modifier = Modifier.weight(1f),
-            ) { Text("Imprimir", maxLines = 1) }
+            ) { Text("Imprimir", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
             OutlinedButton(
               onClick = { downloadLauncher.launch("balance_turno_$id.pdf") },
               enabled = !isBusy,
+              contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
               modifier = Modifier.weight(1f),
-            ) { Text("PDF", maxLines = 1) }
+            ) { Text("PDF", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
             OutlinedButton(
               onClick = { onSharePdf(id) },
               enabled = !isBusy,
+              contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
               modifier = Modifier.weight(1f),
-            ) { Text("Compartir", maxLines = 1) }
+            ) { Text("Compartir", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
           }
         }
       },
@@ -247,6 +252,7 @@ fun ShiftCloseScreen(
       contentWindowInsets = WindowInsets(0),
       topBar = {
         TopAppBar(
+          windowInsets = WindowInsets(0),
           title = { Text("Cerrar turno") },
           navigationIcon = {
             IconButton(onClick = onBack, modifier = Modifier.testTag("shift_close_back_button")) {
@@ -305,11 +311,12 @@ fun ShiftCloseScreen(
                   OutlinedButton(
                     onClick = { onPrintTicket(past.id) },
                     enabled = !isBusy,
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
                     modifier = Modifier.weight(1f),
                   ) {
                     Icon(Icons.Outlined.Print, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Imprimir", maxLines = 1)
+                    Text("Imprimir", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                   }
                   OutlinedButton(
                     onClick = {
@@ -317,20 +324,22 @@ fun ShiftCloseScreen(
                       downloadLauncher.launch("balance_turno_${past.id}.pdf")
                     },
                     enabled = !isBusy,
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
                     modifier = Modifier.weight(1f),
                   ) {
                     Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("PDF", maxLines = 1)
+                    Text("PDF", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                   }
                   OutlinedButton(
                     onClick = { onSharePdf(past.id) },
                     enabled = !isBusy,
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
                     modifier = Modifier.weight(1f),
                   ) {
                     Icon(Icons.Outlined.Share, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Compartir", maxLines = 1)
+                    Text("Compartir", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                   }
                 }
                 if (index == 0 && state.licenseStatus.canWrite) {
@@ -413,6 +422,7 @@ fun ShiftCloseScreen(
     contentWindowInsets = WindowInsets(0),
     topBar = {
       TopAppBar(
+        windowInsets = WindowInsets(0),
         title = { Text("Cerrar turno #${shift.id}") },
         navigationIcon = {
           IconButton(onClick = onBack, modifier = Modifier.testTag("shift_close_back_button")) {
@@ -488,12 +498,14 @@ fun ShiftCloseScreen(
           Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(
               onClick = { showExpenseDialog = true },
+              contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
               modifier = Modifier.weight(1f).height(46.dp).testTag("shift_expense_button"),
-            ) { Text("Registrar gasto", maxLines = 1) }
+            ) { Text("Registrar gasto", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
             OutlinedButton(
               onClick = { showAdjustDialog = true },
+              contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
               modifier = Modifier.weight(1f).height(46.dp).testTag("shift_writeoff_dialog_button"),
-            ) { Text("Baja / ajuste", maxLines = 1) }
+            ) { Text("Baja / ajuste", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
           }
         }
       }

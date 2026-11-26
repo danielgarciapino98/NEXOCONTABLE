@@ -8,6 +8,7 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -48,6 +49,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.example.core.Formatters
@@ -167,11 +169,12 @@ fun ProductFormDialog(
                     PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                   )
                 },
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                 modifier = Modifier.weight(1f).testTag("product_photo_gallery_button"),
               ) {
                 Icon(Icons.Outlined.PhotoLibrary, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(4.dp))
-                Text("Galería", maxLines = 1)
+                Text("Galería", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
               }
               OutlinedButton(
                 onClick = {
@@ -187,11 +190,12 @@ fun ProductFormDialog(
                     cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
                   }
                 },
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                 modifier = Modifier.weight(1f).testTag("product_photo_camera_button"),
               ) {
                 Icon(Icons.Outlined.CameraAlt, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(4.dp))
-                Text("Cámara", maxLines = 1)
+                Text("Cámara", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
               }
             }
             if (selectedImagePath != null && !removeExistingImage) {
@@ -409,7 +413,10 @@ fun InventoryMovementDialog(
     onDismissRequest = onDismiss,
     title = { Text("Movimiento: ${product.name}") },
     text = {
-      Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+      Column(
+        modifier = Modifier.verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+      ) {
         Text(
           text = "Existencias actuales: ${Formatters.formatQuantity(product.stock)}",
           style = MaterialTheme.typography.bodyMedium,

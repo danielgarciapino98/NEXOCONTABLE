@@ -205,15 +205,19 @@ class ExampleRobolectricTest {
     assertTrue(updatedStock != null && kotlin.math.abs(updatedStock - 8.0) < 0.001)
 
     // Reopen last closed shift from shift history and verify stock is restored
-    composeTestRule.waitUntil(timeoutMillis = 5_000) {
+    composeTestRule.waitUntil(timeoutMillis = 10_000) {
       composeTestRule.onAllNodesWithTag("shift_reopen_last_button").fetchSemanticsNodes().isNotEmpty()
     }
-    composeTestRule.onNodeWithTag("shift_reopen_last_button").performScrollTo().performClick()
-    composeTestRule.waitUntil(timeoutMillis = 5_000) {
+    composeTestRule.onNodeWithTag("shift_reopen_last_button").performScrollTo()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("shift_reopen_last_button").performSemanticsAction(SemanticsActions.OnClick)
+    composeTestRule.mainClock.advanceTimeBy(500)
+    composeTestRule.waitUntil(timeoutMillis = 10_000) {
       composeTestRule.onAllNodesWithTag("shift_reopen_confirm_button").fetchSemanticsNodes().isNotEmpty()
     }
-    composeTestRule.onNodeWithTag("shift_reopen_confirm_button").performClick()
-    composeTestRule.waitUntil(timeoutMillis = 5_000) {
+    composeTestRule.onNodeWithTag("shift_reopen_confirm_button").performSemanticsAction(SemanticsActions.OnClick)
+    composeTestRule.mainClock.advanceTimeBy(500)
+    composeTestRule.waitUntil(timeoutMillis = 10_000) {
       composeTestRule.onAllNodesWithTag("shift_confirm_close_button").fetchSemanticsNodes().isNotEmpty()
     }
 

@@ -225,7 +225,7 @@ fun CheckoutSaleDialog(
               modifier = Modifier.fillMaxWidth(),
             ) {
               Text(
-                text = "No hay cuentas configuradas para ${selectedMethod.label}. Puedes registrar una cuenta y su QR original en Finanzas > Cuadres y Cuentas.",
+                text = "No hay cuentas configuradas para ${selectedMethod.label}. Puedes registrar una cuenta y su QR original en Finanzas > Cuentas bancarias y QR.",
                 style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.padding(10.dp),
               )
@@ -278,7 +278,7 @@ fun CheckoutSaleDialog(
                   text = "Cobro por Transfermóvil (QR Estático Original)",
                   style = MaterialTheme.typography.labelLarge,
                   fontWeight = FontWeight.Bold,
-                  color = nexo.navy,
+                  color = MaterialTheme.colorScheme.onSurface,
                 )
                 Text(
                   text = "Importe exacto a pagar: ${Formatters.formatMoney(totalCents, currencySymbol)}",
@@ -331,7 +331,7 @@ fun CheckoutSaleDialog(
                       text = "Tarjeta / Cuenta: ${acc.accountOrCardNumber}",
                       style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
                       fontWeight = FontWeight.Bold,
-                      color = nexo.navy,
+                      color = MaterialTheme.colorScheme.primary,
                     )
                     if (acc.phoneNumber.isNotBlank()) {
                       Text(
@@ -399,7 +399,8 @@ fun CheckoutSaleDialog(
         modifier = Modifier.testTag("checkout_confirm_button"),
       ) {
         Text(
-          if (selectedMethod == PaymentMethod.TRANSFERMOVIL) "Pago verificado, confirmar" else "Confirmar venta"
+          text = if (selectedMethod == PaymentMethod.TRANSFERMOVIL) "Confirmar cobro" else "Confirmar venta",
+          maxLines = 1,
         )
       }
     },
@@ -451,7 +452,7 @@ private fun CheckoutCashCounterDialog(
           text = "Total a cobrar: ${Formatters.formatMoney(totalToPayCents, currencySymbol)}",
           style = MaterialTheme.typography.titleSmall,
           fontWeight = FontWeight.Bold,
-          color = nexo.navy,
+          color = MaterialTheme.colorScheme.primary,
         )
         denominations.distinctBy { it.id }.forEach { denom ->
           val qty = counts[denom.id] ?: 0

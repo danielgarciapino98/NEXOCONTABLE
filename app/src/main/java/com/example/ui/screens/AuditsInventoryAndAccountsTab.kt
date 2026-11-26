@@ -59,6 +59,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.core.Formatters
@@ -171,7 +172,7 @@ fun InventoryAuditTab(
               text = "Stock esperado: ${Formatters.formatQuantity(line.expectedStock)}",
               style = MaterialTheme.typography.bodySmall,
               fontWeight = FontWeight.SemiBold,
-              color = nexo.navy,
+              color = MaterialTheme.colorScheme.primary,
             )
             OutlinedTextField(
               value = physicalInputs[line.productId] ?: "",
@@ -557,11 +558,12 @@ private fun PaymentAccountFormDialog(
             onClick = {
               qrLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
             },
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
             modifier = Modifier.weight(1f).testTag("account_import_qr_button"),
           ) {
             Icon(Icons.Outlined.QrCode2, contentDescription = null, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(4.dp))
-            Text("Subir QR Transfermóvil")
+            Text("Subir QR Transfermóvil", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
           }
           if (previewFile != null) {
             TextButton(onClick = { selectedQrPath = null; removeQr = true }) {

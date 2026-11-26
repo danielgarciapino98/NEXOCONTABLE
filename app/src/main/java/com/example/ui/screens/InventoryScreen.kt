@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Edit
@@ -397,7 +398,7 @@ fun InventoryScreen(
                         text = "Costo: ${Formatters.formatMoney(product.costPriceCents, sym)}  •  Venta: ${Formatters.formatMoney(product.salePriceCents, sym)}",
                         style = MaterialTheme.typography.bodySmall,
                         fontWeight = FontWeight.Medium,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                       )
                       Text(
@@ -584,7 +585,10 @@ fun InventoryScreen(
       onDismissRequest = { adjustTargetProduct = null },
       title = { Text("Ajustar existencias: ${target.name}") },
       text = {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(
+          modifier = Modifier.verticalScroll(rememberScrollState()),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
           Text("Existencia actual: ${Formatters.formatQuantity(target.stock)}", style = MaterialTheme.typography.bodySmall)
           OutlinedTextField(
             value = newQtyInput,
@@ -594,12 +598,17 @@ fun InventoryScreen(
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
           )
-          reasons.forEach { (value, label) ->
-            FilterChip(
-              selected = selectedReason == value,
-              onClick = { selectedReason = value },
-              label = { Text(label) },
-            )
+          Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            reasons.forEach { (value, label) ->
+              FilterChip(
+                selected = selectedReason == value,
+                onClick = { selectedReason = value },
+                label = { Text(label, maxLines = 1) },
+              )
+            }
           }
           OutlinedTextField(
             value = reasonNote,
