@@ -39,6 +39,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
 import kotlin.math.abs
@@ -47,6 +48,12 @@ import kotlin.math.roundToLong
 data class SaleCartLine(
   val productId: Long,
   val quantity: Double,
+)
+
+data class SaleReturnLine(
+  val saleItemId: Long,
+  val quantity: Double,
+  val restockToSellable: Boolean,
 )
 
 data class ShiftStockAdjustment(
@@ -150,6 +157,7 @@ class NexoRepository(
   val workShiftsFlow: Flow<List<WorkShiftEntity>> = workShiftDao.observeAll()
   val loggedInUsernameFlow: Flow<String?> = sessionPreferences.loggedInUsername
   val maxObservedTimeMsFlow: Flow<Long> = sessionPreferences.maxObservedTimeMs
+  val savedCategoriesFlow: Flow<List<String>> = sessionPreferences.savedCategories
 
   suspend fun getInstallationId(): String = sessionPreferences.getOrCreateInstallationId()
 
@@ -230,13 +238,23 @@ class NexoRepository(
     val purchasePaymentsCash = cash.filter {
       it.type == CashMovementType.PURCHASE_PAYMENT && it.paymentChannel == PaymentMethod.CASH.label
     }.sumOf { it.amountCents }
-    val expected = shift.openingCashCents + salesCash + manualIn - expensesCash - manualOut - purchasePaymentsCash
-    val transfersIn = cash.filter {
+    val returnsCash = cash.filter {
+      it.type == CashMovementType.SALE_RETURN && it.paymentChannel == PaymentMethod.CASH.label
+    }.sumOf { it.amountCents }
+    val returnsTransfer = cash.filter {
+      it.type == CashMovementType.SALE_RETURN && (
+        it.paymentChannel == PaymentMethod.TRANSFER.label ||
+          it.paymentChannel == PaymentMethod.TRANSFERMOVIL.label
+        )
+    }.sumOf { it.amountCents }
+    val expected = shift.openingCashCents + salesCash + manualIn - expensesCash - manualOut - purchasePaymentsCash - returnsCash
+    val transfersInRaw = cash.filter {
       it.isIncome && (
         it.paymentChannel == PaymentMethod.TRANSFER.label ||
           it.paymentChannel == PaymentMethod.TRANSFERMOVIL.label
         )
     }.sumOf { it.amountCents }
+    val transfersIn = transfersInRaw - returnsTransfer
     // Diferencia pura de efectivo físico en caja (sin mezclar transferencias ni valor de inventario).
     val cashDifference = countedCashCents - expected
     val transferDifference = reportedTransferCents - transfersIn
@@ -279,9 +297,40 @@ class NexoRepository(
         }
       }
 
-      val writeOffCents = movementDao.getAll().filter {
-        it.referenceType == "CUADRE_TURNO" && it.referenceId == shiftId && it.quantityDelta < 0.0
-      }.sumOf { (-it.quantityDelta * it.unitCostCents.toDouble()).roundToLong() }
+      val allProductsAfter = productDao.getAllProducts()
+      val writeOffMovements = movementDao.getAll().filter { mv ->
+        mv.quantityDelta < 0.0 && (
+          (mv.referenceType == "CUADRE_TURNO" && mv.referenceId == shiftId) ||
+            ((mv.type == MovementType.LOSS || mv.type == MovementType.DAMAGED) && mv.timestamp in shift.openedAt..now)
+          )
+      }
+      val writeOffCents = writeOffMovements.sumOf { (-it.quantityDelta * it.unitCostCents.toDouble()).roundToLong() }
+      val writeOffUnits = writeOffMovements.sumOf { -it.quantityDelta }
+      val writeOffDetailsArr = JSONArray().apply {
+        writeOffMovements.forEach { mv ->
+          put(
+            JSONObject().apply {
+              put("code", mv.productCodeSnapshot)
+              put("name", mv.productNameSnapshot)
+              put("qty", -mv.quantityDelta)
+              put("reason", mv.reason)
+              put("costCents", (-mv.quantityDelta * mv.unitCostCents.toDouble()).roundToLong())
+            }
+          )
+        }
+      }
+      val lowStockArr = JSONArray().apply {
+        allProductsAfter.filter { it.isActive && it.stock <= it.minStock }.forEach { p ->
+          put(
+            JSONObject().apply {
+              put("code", p.code)
+              put("name", p.name)
+              put("stock", p.stock)
+              put("minStock", p.minStock)
+            }
+          )
+        }
+      }
 
       val summary = JSONObject().apply {
         put("salesCashCents", salesCash)
@@ -300,8 +349,14 @@ class NexoRepository(
         put("reportedTransferCents", reportedTransferCents)
         put("transferDifferenceCents", transferDifference)
         put("purchasePaymentsCents", purchasePaymentsCash)
+        put("returnsCashCents", returnsCash)
+        put("returnsTransferCents", returnsTransfer)
         put("stockDifferenceCents", stockDifferenceCents)
         put("writeOffCents", writeOffCents)
+        put("writeOffCount", writeOffMovements.size)
+        put("writeOffUnits", writeOffUnits)
+        put("writeOffDetails", writeOffDetailsArr)
+        put("lowStockProducts", lowStockArr)
         put("differenceCents", cashDifference)
       }.toString()
 
@@ -399,6 +454,14 @@ class NexoRepository(
   suspend fun getTicketPrinterMac(): String? = sessionPreferences.ticketPrinterMac.first()
 
   suspend fun setTicketPrinterMac(mac: String?) = sessionPreferences.setTicketPrinterMac(mac)
+
+  val printerPaperWidthMmFlow: Flow<Int> = sessionPreferences.printerPaperWidthMm
+
+  suspend fun getPrinterPaperWidthMm(): Int = sessionPreferences.printerPaperWidthMm.first()
+
+  suspend fun setPrinterPaperWidthMm(widthMm: Int) = sessionPreferences.setPrinterPaperWidthMm(widthMm)
+
+  suspend fun getPurchaseWithItems(id: Long): PurchaseWithItems? = purchaseDao.getPurchaseWithItems(id)
 
   suspend fun getShift(id: Long): WorkShiftEntity? = workShiftDao.getById(id)
 
@@ -777,6 +840,51 @@ class NexoRepository(
         productDao.update(updated)
         updated
       }
+    }.also {
+      sessionPreferences.addSavedCategory(cleanCategory)
+    }
+  }
+
+  suspend fun addSavedCategory(name: String): Result<Unit> = runCatching {
+    val clean = name.trim()
+    if (clean.isEmpty()) throw BusinessRuleException("Ingresa un nombre de categoría.")
+    sessionPreferences.addSavedCategory(clean)
+  }
+
+  suspend fun renameCategory(oldName: String, newName: String): Result<Unit> = runCatching {
+    ensureWriteLicenseAllowed()
+    val cleanOld = oldName.trim()
+    val cleanNew = newName.trim()
+    if (cleanOld.isEmpty() || cleanNew.isEmpty()) throw BusinessRuleException("Nombre de categoría inválido.")
+    if (cleanOld.equals("General", ignoreCase = true)) {
+      throw BusinessRuleException("La categoría General no se puede renombrar.")
+    }
+    db.withTransaction {
+      productDao.renameCategory(cleanOld, cleanNew, System.currentTimeMillis())
+    }
+    sessionPreferences.renameSavedCategory(cleanOld, cleanNew)
+  }
+
+  suspend fun removeCategory(name: String): Result<Unit> = runCatching {
+    ensureWriteLicenseAllowed()
+    val clean = name.trim()
+    if (clean.equals("General", ignoreCase = true)) {
+      throw BusinessRuleException("La categoría General no se puede eliminar.")
+    }
+    db.withTransaction {
+      productDao.renameCategory(clean, "General", System.currentTimeMillis())
+    }
+    sessionPreferences.removeSavedCategory(clean)
+  }
+
+  suspend fun updateProductSalePrice(productId: Long, newSalePriceCents: Long): Result<ProductEntity> = runCatching {
+    ensureWriteLicenseAllowed()
+    if (newSalePriceCents < 0L) throw BusinessRuleException("El precio de venta no puede ser negativo.")
+    db.withTransaction {
+      val current = productDao.getById(productId) ?: throw BusinessRuleException("Producto no encontrado.")
+      val updated = current.copy(salePriceCents = newSalePriceCents, updatedAt = System.currentTimeMillis())
+      productDao.update(updated)
+      updated
     }
   }
 
@@ -1001,6 +1109,198 @@ class NexoRepository(
       ?: throw BusinessRuleException("No se pudo recuperar el comprobante de venta.")
   }
 
+  suspend fun processSaleReturn(
+    saleId: Long,
+    returnLines: List<SaleReturnLine>,
+    refundMethod: PaymentMethod,
+    reason: String,
+    performedBy: String,
+  ): Result<SaleWithItems> = runCatching {
+    ensureWriteLicenseAllowed()
+    ensureShiftOpen()
+    if (refundMethod != PaymentMethod.CASH &&
+      refundMethod != PaymentMethod.TRANSFER &&
+      refundMethod != PaymentMethod.TRANSFERMOVIL
+    ) {
+      throw BusinessRuleException("El reembolso debe ser en Efectivo o Transferencia.")
+    }
+    val validLines = returnLines.filter { it.quantity > 0.0001 }
+    if (validLines.isEmpty()) {
+      throw BusinessRuleException("Selecciona al menos un producto y cantidad a devolver.")
+    }
+    val cleanReason = reason.trim().ifEmpty { "Devolución de cliente" }
+    val now = System.currentTimeMillis()
+    val cfg = configDao.getConfig()
+    val sym = cfg?.currencySymbol ?: "CUP "
+
+    db.withTransaction {
+      val activeShift = workShiftDao.getActive()
+        ?: throw BusinessRuleException("Abre un turno antes de registrar una devolución.")
+      val saleWithItems = saleDao.getSaleWithItems(saleId)
+        ?: throw BusinessRuleException("Venta no encontrada.")
+      val sale = saleWithItems.sale
+      if (sale.isFullyReturned) {
+        throw BusinessRuleException("Esta venta ya fue devuelta en su totalidad.")
+      }
+
+      val itemsById = saleWithItems.items.associateBy { it.id }
+      val updatedItems = mutableListOf<SaleItemEntity>()
+      var rawReturnSubtotalCents = 0L
+      var returnCostCents = 0L
+      val itemSummaries = mutableListOf<String>()
+
+      for (req in validLines) {
+        val item = itemsById[req.saleItemId]
+          ?: throw BusinessRuleException("Artículo de venta no encontrado.")
+        val remaining = item.remainingReturnableQuantity
+        if (req.quantity > remaining + 0.0001) {
+          throw BusinessRuleException(
+            "La cantidad a devolver de ${item.productNameSnapshot} supera lo disponible (${Formatters.formatQuantity(remaining)})."
+          )
+        }
+        val cleanQty = req.quantity.coerceAtMost(remaining)
+        val lineRatio = if (item.quantity > 0.0) cleanQty / item.quantity else 0.0
+        val rawLineRefund = if (abs(cleanQty - item.quantity) < 0.0001) {
+          item.lineTotalCents
+        } else {
+          (item.unitPriceCents.toDouble() * cleanQty).roundToLong()
+        }
+        val itemCost = (item.unitCostCents.toDouble() * cleanQty).roundToLong()
+        rawReturnSubtotalCents += rawLineRefund
+        returnCostCents += itemCost
+
+        val nextReturnedQty = (item.returnedQuantity + cleanQty).coerceAtMost(item.quantity)
+        updatedItems += item.copy(returnedQuantity = nextReturnedQty)
+
+        val product = productDao.getById(item.productId)
+        if (product != null) {
+          if (req.restockToSellable) {
+            val newStock = product.stock + cleanQty
+            productDao.update(product.copy(stock = newStock, updatedAt = now))
+            movementDao.insert(
+              InventoryMovementEntity(
+                productId = product.id,
+                productCodeSnapshot = product.code,
+                productNameSnapshot = product.name,
+                type = MovementType.RETURN_IN,
+                quantityDelta = cleanQty,
+                previousStock = product.stock,
+                newStock = newStock,
+                unitCostCents = item.unitCostCents,
+                reason = "Devolución venta ${sale.receiptNumber}: $cleanReason",
+                referenceType = "SALE_RETURN",
+                referenceId = sale.id,
+                performedBy = performedBy,
+                timestamp = now,
+              )
+            )
+            itemSummaries += "${Formatters.formatQuantity(cleanQty)}x ${item.productNameSnapshot} (al stock)"
+          } else {
+            // Entra como devolución del cliente y sale inmediatamente como producto dañado/defectuoso sin reponer stock vendible.
+            val intermediateStock = product.stock + cleanQty
+            movementDao.insert(
+              InventoryMovementEntity(
+                productId = product.id,
+                productCodeSnapshot = product.code,
+                productNameSnapshot = product.name,
+                type = MovementType.RETURN_IN,
+                quantityDelta = cleanQty,
+                previousStock = product.stock,
+                newStock = intermediateStock,
+                unitCostCents = item.unitCostCents,
+                reason = "Devolución defectuosa ${sale.receiptNumber}: $cleanReason",
+                referenceType = "SALE_RETURN",
+                referenceId = sale.id,
+                performedBy = performedBy,
+                timestamp = now,
+              )
+            )
+            movementDao.insert(
+              InventoryMovementEntity(
+                productId = product.id,
+                productCodeSnapshot = product.code,
+                productNameSnapshot = product.name,
+                type = MovementType.DAMAGED,
+                quantityDelta = -cleanQty,
+                previousStock = intermediateStock,
+                newStock = product.stock,
+                unitCostCents = item.unitCostCents,
+                reason = "Defectuoso en devolución ${sale.receiptNumber}: $cleanReason",
+                referenceType = "SALE_RETURN_DEFECTIVE",
+                referenceId = sale.id,
+                performedBy = performedBy,
+                timestamp = now,
+              )
+            )
+            itemSummaries += "${Formatters.formatQuantity(cleanQty)}x ${item.productNameSnapshot} (defectuoso)"
+          }
+        }
+      }
+
+      val allItemsAfter = saleWithItems.items.map { orig ->
+        updatedItems.firstOrNull { it.id == orig.id } ?: orig
+      }
+      val allReturnedAfter = allItemsAfter.all { it.remainingReturnableQuantity <= 0.0001 }
+      val maxRefundRemaining = sale.netTotalCents
+      val refundCents = if (allReturnedAfter) {
+        maxRefundRemaining
+      } else {
+        val ratio = if (sale.subtotalCents > 0L) {
+          sale.totalCents.toDouble() / sale.subtotalCents.toDouble()
+        } else {
+          1.0
+        }
+        (rawReturnSubtotalCents.toDouble() * ratio).roundToLong().coerceIn(0L, maxRefundRemaining)
+      }
+
+      val shiftCashMovements = cashDao.getAll().filter { it.shiftId == activeShift.id }
+      val (cashAvail, transferAvail) = computeCurrentShiftChannelBalances(activeShift, shiftCashMovements)
+      val avail = if (refundMethod == PaymentMethod.CASH) cashAvail else transferAvail
+      val channelPortion = minOf(refundCents, avail).coerceAtLeast(0L)
+      val ownerPortion = (refundCents - channelPortion).coerceAtLeast(0L)
+
+      val paymentDetail = when {
+        ownerPortion > 0L && channelPortion > 0L ->
+          "${refundMethod.label} (${Formatters.formatMoney(channelPortion, sym)}) + Capital+ (${Formatters.formatMoney(ownerPortion, sym)})"
+        ownerPortion > 0L -> "Capital+ (${Formatters.formatMoney(ownerPortion, sym)})"
+        else -> refundMethod.label
+      }
+
+      val noteEntry = "${Formatters.formatDateTime(now, cfg?.dateFormatPattern ?: "dd/MM/yyyy")}: " +
+        "${itemSummaries.joinToString(", ")} • Reembolso ${Formatters.formatMoney(refundCents, sym)} ($paymentDetail) • $cleanReason"
+      val combinedNotes = listOf(sale.returnNotes.trim(), noteEntry).filter { it.isNotEmpty() }.joinToString("\n")
+
+      saleDao.updateSaleItems(updatedItems)
+      saleDao.updateSale(
+        sale.copy(
+          returnedCents = (sale.returnedCents + refundCents).coerceAtMost(sale.totalCents),
+          returnedCostCents = (sale.returnedCostCents + returnCostCents).coerceAtMost(sale.totalCostCents),
+          returnNotes = combinedNotes,
+        )
+      )
+
+      if (channelPortion > 0L) {
+        cashDao.insert(
+          CashMovementEntity(
+            type = CashMovementType.SALE_RETURN,
+            amountCents = channelPortion,
+            isIncome = false,
+            paymentChannel = refundMethod.label,
+            description = "Devolución venta ${sale.receiptNumber} ($paymentDetail) - $cleanReason",
+            referenceType = "SALE_RETURN",
+            referenceId = sale.id,
+            performedBy = performedBy,
+            timestamp = now,
+            shiftId = activeShift.id,
+          )
+        )
+      }
+    }
+
+    saleDao.getSaleWithItems(saleId)
+      ?: throw BusinessRuleException("No se pudo recuperar la venta actualizada.")
+  }
+
   suspend fun confirmPurchase(
     supplierName: String,
     purchaseDate: Long,
@@ -1011,20 +1311,25 @@ class NexoRepository(
     clientOperationId: String = UUID.randomUUID().toString(),
   ): Result<Long> = runCatching {
     ensureWriteLicenseAllowed()
-    ensureShiftOpen()
     if (paymentMethod != PaymentMethod.CASH && paymentMethod != PaymentMethod.TRANSFER && paymentMethod != PaymentMethod.OWNER) {
-      throw BusinessRuleException("Las entradas de inventario solo permiten Efectivo, Transferencia o Aporte del dueño.")
+      throw BusinessRuleException("Las entradas de inventario solo permiten Efectivo, Transferencia o Capital+.")
     }
     val cleanSupplier = supplierName.trim()
     if (cleanSupplier.isEmpty()) throw BusinessRuleException("Ingresa el nombre del proveedor.")
     if (lines.isEmpty()) throw BusinessRuleException("Agrega al menos un producto a la compra.")
 
     val now = System.currentTimeMillis()
-    val isPaid = paymentMethod != PaymentMethod.CREDIT
+    val cfg = configDao.getConfig()
+    val sym = cfg?.currencySymbol ?: "CUP "
 
     db.withTransaction {
       val existingOp = purchaseDao.findByOperationId(clientOperationId)
       if (existingOp != null) return@withTransaction existingOp.id
+
+      val activeShift = workShiftDao.getActive()
+      if (activeShift == null && paymentMethod != PaymentMethod.OWNER) {
+        throw BusinessRuleException("Con el turno cerrado solo puedes registrar entradas desde Capital+.")
+      }
 
       var totalCents = 0L
       val itemsToInsert = mutableListOf<PurchaseItemEntity>()
@@ -1089,6 +1394,25 @@ class NexoRepository(
         )
       }
 
+      val (channelPortion, ownerPortion) = if (activeShift == null || paymentMethod == PaymentMethod.OWNER) {
+        0L to totalCents
+      } else {
+        val shiftCashMovements = cashDao.getAll().filter { it.shiftId == activeShift.id }
+        val (cashAvail, transferAvail) = computeCurrentShiftChannelBalances(activeShift, shiftCashMovements)
+        val available = if (paymentMethod == PaymentMethod.CASH) cashAvail else transferAvail
+        val deducted = minOf(totalCents, available).coerceAtLeast(0L)
+        val remainderOwner = (totalCents - deducted).coerceAtLeast(0L)
+        deducted to remainderOwner
+      }
+
+      val paymentLabel = when {
+        paymentMethod == PaymentMethod.OWNER || (channelPortion == 0L && ownerPortion > 0L) ->
+          PaymentMethod.OWNER.label
+        ownerPortion > 0L && channelPortion > 0L ->
+          "${paymentMethod.label} (${Formatters.formatMoney(channelPortion, sym)}) + Capital+ (${Formatters.formatMoney(ownerPortion, sym)})"
+        else -> paymentMethod.label
+      }
+
       val invoiceNum = "C-${(now % 100_000_000L).toString().padStart(8, '0')}"
       val purchaseId = purchaseDao.insertPurchase(
         PurchaseEntity(
@@ -1096,13 +1420,13 @@ class NexoRepository(
           clientOperationId = clientOperationId,
           supplierName = cleanSupplier,
           totalCents = totalCents,
-          paymentMethod = paymentMethod.label,
-          isPaid = isPaid,
+          paymentMethod = paymentLabel,
+          isPaid = true,
           notes = notes.trim(),
           performedBy = performedBy,
           purchaseDate = purchaseDate,
           createdAt = now,
-          shiftId = currentShiftId(),
+          shiftId = activeShift?.id,
         )
       )
 
@@ -1111,19 +1435,19 @@ class NexoRepository(
         movementDao.insert(mv.copy(referenceId = purchaseId, reason = "Compra $invoiceNum - $cleanSupplier"))
       }
 
-      if (isPaid && totalCents > 0L && paymentMethod != PaymentMethod.OWNER) {
+      if (activeShift != null && channelPortion > 0L && paymentMethod != PaymentMethod.OWNER) {
         cashDao.insert(
           CashMovementEntity(
             type = CashMovementType.PURCHASE_PAYMENT,
-            amountCents = totalCents,
+            amountCents = channelPortion,
             isIncome = false,
             paymentChannel = paymentMethod.label,
-            description = "Pago compra $invoiceNum ($cleanSupplier - ${paymentMethod.label})",
+            description = "Pago compra $invoiceNum ($cleanSupplier - $paymentLabel)",
             referenceType = "PURCHASE",
             referenceId = purchaseId,
             performedBy = performedBy,
             timestamp = purchaseDate,
-            shiftId = currentShiftId(),
+            shiftId = activeShift.id,
           )
         )
       }
@@ -1297,7 +1621,7 @@ class NexoRepository(
         CashMovementType.MANUAL_IN -> manualIn += m.amountCents
         CashMovementType.PURCHASE_PAYMENT -> purchases += m.amountCents
         CashMovementType.EXPENSE -> expenses += m.amountCents
-        CashMovementType.MANUAL_OUT -> manualOut += m.amountCents
+        CashMovementType.MANUAL_OUT, CashMovementType.SALE_RETURN -> manualOut += m.amountCents
       }
       when (m.paymentChannel) {
         PaymentMethod.TRANSFER.label,
@@ -1320,6 +1644,29 @@ class NexoRepository(
     )
   }
 
+  /**
+   * Saldo generado únicamente dentro del turno abierto actual para Efectivo físico y Transferencias.
+   */
+  fun computeCurrentShiftChannelBalances(
+    activeShift: WorkShiftEntity?,
+    cashMovements: List<CashMovementEntity>,
+  ): Pair<Long, Long> {
+    if (activeShift == null) return 0L to 0L
+    val shiftMovements = cashMovements.filter { it.shiftId == activeShift.id }
+    var cashBalance = activeShift.openingCashCents
+    var transferBalance = 0L
+    for (m in shiftMovements) {
+      val signed = if (m.isIncome) m.amountCents else -m.amountCents
+      when (m.paymentChannel) {
+        PaymentMethod.CASH.label -> cashBalance += signed
+        PaymentMethod.TRANSFER.label,
+        PaymentMethod.TRANSFERMOVIL.label,
+        -> transferBalance += signed
+      }
+    }
+    return cashBalance.coerceAtLeast(0L) to transferBalance.coerceAtLeast(0L)
+  }
+
   fun computeCashAuditSnapshot(
     sales: List<SaleWithItems>,
     purchases: List<PurchaseWithItems>,
@@ -1334,7 +1681,8 @@ class NexoRepository(
       when (m.type) {
         CashMovementType.OPENING -> opening += if (m.isIncome) m.amountCents else -m.amountCents
         CashMovementType.MANUAL_IN -> if (m.paymentChannel == PaymentMethod.CASH.label) otherInflows += m.amountCents
-        CashMovementType.MANUAL_OUT -> if (m.paymentChannel == PaymentMethod.CASH.label) otherOutflows += m.amountCents
+        CashMovementType.MANUAL_OUT, CashMovementType.SALE_RETURN ->
+          if (m.paymentChannel == PaymentMethod.CASH.label) otherOutflows += m.amountCents
         else -> Unit
       }
     }

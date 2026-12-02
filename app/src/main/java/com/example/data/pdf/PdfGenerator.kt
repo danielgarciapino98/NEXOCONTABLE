@@ -94,7 +94,8 @@ class PdfGenerator(private val context: Context) {
 
   private fun decodeBrandLogo(): Bitmap? {
     return runCatching {
-      BitmapFactory.decodeResource(context.resources, R.drawable.img_nexo_logo)
+      BitmapFactory.decodeResource(context.resources, R.drawable.ic_launcher_logo)
+        ?: BitmapFactory.decodeResource(context.resources, R.drawable.img_nexo_logo)
     }.getOrNull()
   }
 
@@ -221,8 +222,9 @@ class PdfGenerator(private val context: Context) {
         drawReceiptHeader(canvas, pageNum)
         y = drawItemsTableHeader(canvas, 130f)
       }
+      val devSuffix = if (item.returnedQuantity > 0.0001) " (Dev: ${Formatters.formatQuantity(item.returnedQuantity)})" else ""
       canvas.drawText(item.productCodeSnapshot.take(11), margin + 6f, y, bodyPaint)
-      canvas.drawText(item.productNameSnapshot.take(32), margin + 76f, y, bodyPaint)
+      canvas.drawText((item.productNameSnapshot + devSuffix).take(34), margin + 76f, y, bodyPaint)
       canvas.drawText(Formatters.formatQuantity(item.quantity), margin + 290f, y, bodyPaint)
       canvas.drawText(Formatters.formatMoney(item.unitPriceCents, sym), margin + 352f, y, bodyPaint)
       canvas.drawText(Formatters.formatMoney(item.lineTotalCents, sym), margin + 440f, y, boldBodyPaint)
@@ -232,7 +234,7 @@ class PdfGenerator(private val context: Context) {
     }
 
     y += 10f
-    if (y > pageHeight - 165f) {
+    if (y > pageHeight - 185f) {
       doc.finishPage(page)
       pageNum++
       page = doc.startPage(PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNum).create())
@@ -242,33 +244,58 @@ class PdfGenerator(private val context: Context) {
     }
 
     // Totals box
-    val boxLeft = pageWidth - margin - 245f
-    val boxHeight = if (sale.discountCents > 0L) 124f else 106f
+    val boxLeft = pageWidth - margin - 255f
+    val extraRowsHeight = (if (sale.discountCents > 0L) 18f else 0f) + (if (sale.hasReturns) 38f else 0f)
+    val boxHeight = 106f + extraRowsHeight
     bgPaint.color = lightBgColor
     canvas.drawRoundRect(RectF(boxLeft, y, pageWidth - margin, y + boxHeight), 8f, 8f, bgPaint)
 
     var ty = y + 20f
     canvas.drawText("Subtotal:", boxLeft + 14f, ty, bodyPaint)
-    canvas.drawText(Formatters.formatMoney(sale.subtotalCents, sym), boxLeft + 125f, ty, boldBodyPaint)
+    canvas.drawText(Formatters.formatMoney(sale.subtotalCents, sym), boxLeft + 132f, ty, boldBodyPaint)
     ty += 18f
     if (sale.discountCents > 0L) {
       canvas.drawText("Descuento:", boxLeft + 14f, ty, bodyPaint)
-      canvas.drawText("-${Formatters.formatMoney(sale.discountCents, sym)}", boxLeft + 125f, ty, bodyPaint)
+      canvas.drawText("-${Formatters.formatMoney(sale.discountCents, sym)}", boxLeft + 132f, ty, bodyPaint)
       ty += 18f
     }
     headingPaint.color = navyColor
     canvas.drawText("TOTAL ($curCode):", boxLeft + 14f, ty, headingPaint)
-    canvas.drawText(Formatters.formatMoney(sale.totalCents, sym), boxLeft + 125f, ty, headingPaint)
+    canvas.drawText(Formatters.formatMoney(sale.totalCents, sym), boxLeft + 132f, ty, headingPaint)
     ty += 20f
+    if (sale.hasReturns) {
+      val redTextPaint = Paint(boldBodyPaint).apply { color = redColor }
+      canvas.drawText("Devuelto:", boxLeft + 14f, ty, redTextPaint)
+      canvas.drawText("-${Formatters.formatMoney(sale.returnedCents, sym)}", boxLeft + 132f, ty, redTextPaint)
+      ty += 18f
+      headingPaint.color = greenColor
+      canvas.drawText("TOTAL NETO:", boxLeft + 14f, ty, headingPaint)
+      canvas.drawText(Formatters.formatMoney(sale.netTotalCents, sym), boxLeft + 132f, ty, headingPaint)
+      ty += 20f
+      headingPaint.color = navyColor
+    }
     canvas.drawText("Recibido:", boxLeft + 14f, ty, mutedPaint)
-    canvas.drawText(Formatters.formatMoney(sale.amountPaidCents, sym), boxLeft + 125f, ty, mutedPaint)
+    canvas.drawText(Formatters.formatMoney(sale.amountPaidCents, sym), boxLeft + 132f, ty, mutedPaint)
     ty += 16f
     canvas.drawText("Cambio:", boxLeft + 14f, ty, mutedPaint)
-    canvas.drawText(Formatters.formatMoney(sale.changeCents, sym), boxLeft + 125f, ty, mutedPaint)
+    canvas.drawText(Formatters.formatMoney(sale.changeCents, sym), boxLeft + 132f, ty, mutedPaint)
 
+    var leftInfoY = y + 18f
     if (sale.notes.isNotBlank()) {
-      canvas.drawText("Observaciones:", margin, y + 18f, boldBodyPaint)
-      canvas.drawText(sale.notes.take(44), margin, y + 34f, mutedPaint)
+      canvas.drawText("Observaciones:", margin, leftInfoY, boldBodyPaint)
+      leftInfoY += 15f
+      canvas.drawText(sale.notes.take(44), margin, leftInfoY, mutedPaint)
+      leftInfoY += 18f
+    }
+    if (sale.returnNotes.isNotBlank()) {
+      canvas.drawText("Historial de devoluciones:", margin, leftInfoY, boldBodyPaint)
+      leftInfoY += 14f
+      sale.returnNotes.lines().take(5).forEach { noteLine ->
+        if (noteLine.isNotBlank()) {
+          canvas.drawText(noteLine.take(48), margin, leftInfoY, mutedPaint)
+          leftInfoY += 12f
+        }
+      }
     }
 
     val footerY = pageHeight - 48f
@@ -279,6 +306,169 @@ class PdfGenerator(private val context: Context) {
       "Nexo Contable • Control interno administrativo ($curCode). No constituye comprobante fiscal oficial.",
       margin,
       footerY,
+      mutedPaint,
+    )
+
+    logoBitmap?.recycle()
+    doc.finishPage(page)
+    FileOutputStream(outFile).use { doc.writeTo(it) }
+    doc.close()
+    outFile
+  }
+
+  suspend fun generatePurchaseReceiptPdf(
+    purchaseWithItems: PurchaseWithItems,
+    config: BusinessConfigEntity,
+  ): File = withContext(Dispatchers.IO) {
+    val dir = File(context.cacheDir, "receipts").apply { mkdirs() }
+    val outFile = File(dir, "Entrada_${purchaseWithItems.purchase.invoiceNumber}.pdf")
+
+    val purchase = purchaseWithItems.purchase
+    val sym = config.currencySymbol
+    val curCode = config.currencyCode
+    val totalUnits = purchaseWithItems.items.sumOf { it.quantity }
+
+    val doc = PdfDocument()
+    var pageNum = 1
+    var page = doc.startPage(PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNum).create())
+    var canvas = page.canvas
+
+    val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = Color.WHITE
+      textSize = 18f
+      typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+    }
+    val whiteSmallPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = Color.rgb(210, 225, 245)
+      textSize = 9.5f
+    }
+    val headingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = navyColor
+      textSize = 13f
+      typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+    }
+    val bodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = Color.rgb(15, 23, 42)
+      textSize = 9.5f
+    }
+    val boldBodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = Color.rgb(15, 23, 42)
+      textSize = 9.5f
+      typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+    }
+    val mutedPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = slateColor
+      textSize = 8.5f
+    }
+    val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    val linePaint = Paint().apply {
+      color = borderColor
+      strokeWidth = 1f
+    }
+    val logoBitmap = decodeBrandLogo()
+
+    fun drawHeader(c: Canvas, pNum: Int) {
+      bgPaint.color = navyColor
+      c.drawRect(0f, 0f, pageWidth.toFloat(), 108f, bgPaint)
+      var textLeft = margin
+      if (logoBitmap != null && logoBitmap.width > 0 && logoBitmap.height > 0) {
+        val logoSize = 54f
+        c.drawBitmap(logoBitmap, null, RectF(margin, 24f, margin + logoSize, 24f + logoSize), null)
+        textLeft = margin + logoSize + 14f
+      }
+      c.drawText(config.businessName.take(40), textLeft, 36f, titlePaint)
+      c.drawText(
+        "COMPROBANTE DE ENTRADA  •  N.° ${purchase.invoiceNumber}  •  Moneda: $curCode",
+        textLeft,
+        58f,
+        whiteSmallPaint,
+      )
+      c.drawText(
+        "Fecha: ${Formatters.formatDateTime(purchase.purchaseDate, config.dateFormatPattern)}   |   Pág. $pNum",
+        textLeft,
+        80f,
+        whiteSmallPaint,
+      )
+    }
+
+    fun drawTableHeader(c: Canvas, startY: Float): Float {
+      bgPaint.color = lightBgColor
+      c.drawRect(margin, startY - 14f, pageWidth - margin, startY + 8f, bgPaint)
+      c.drawText("CÓD.", margin + 6f, startY, boldBodyPaint)
+      c.drawText("PRODUCTO", margin + 76f, startY, boldBodyPaint)
+      c.drawText("CANT.", margin + 290f, startY, boldBodyPaint)
+      c.drawText("COSTO U.", margin + 352f, startY, boldBodyPaint)
+      c.drawText("SUBTOTAL", margin + 440f, startY, boldBodyPaint)
+      return startY + 22f
+    }
+
+    drawHeader(canvas, pageNum)
+    var y = 128f
+
+    bgPaint.color = lightBgColor
+    canvas.drawRoundRect(RectF(margin, y - 14f, pageWidth - margin, y + 42f), 6f, 6f, bgPaint)
+    canvas.drawText("Proveedor: ${purchase.supplierName.take(36)}", margin + 10f, y + 2f, boldBodyPaint)
+    canvas.drawText("Registrado por: ${purchase.performedBy.take(28)}", margin + 270f, y + 2f, bodyPaint)
+    y += 17f
+    canvas.drawText("Forma de pago: ${purchase.paymentMethod}", margin + 10f, y + 2f, bodyPaint)
+    canvas.drawText(
+      "Productos: ${purchaseWithItems.items.size}  |  Unidades: ${Formatters.formatQuantity(totalUnits)}",
+      margin + 270f,
+      y + 2f,
+      boldBodyPaint,
+    )
+    y += 28f
+
+    y = drawTableHeader(canvas, y)
+    for (item in purchaseWithItems.items) {
+      if (y > pageHeight - 150f) {
+        doc.finishPage(page)
+        pageNum++
+        page = doc.startPage(PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNum).create())
+        canvas = page.canvas
+        drawHeader(canvas, pageNum)
+        y = drawTableHeader(canvas, 130f)
+      }
+      canvas.drawText(item.productCodeSnapshot.take(11), margin + 6f, y, bodyPaint)
+      canvas.drawText(item.productNameSnapshot.take(32), margin + 76f, y, bodyPaint)
+      canvas.drawText(Formatters.formatQuantity(item.quantity), margin + 290f, y, bodyPaint)
+      canvas.drawText(Formatters.formatMoney(item.unitCostCents, sym), margin + 352f, y, bodyPaint)
+      canvas.drawText(Formatters.formatMoney(item.lineTotalCents, sym), margin + 440f, y, boldBodyPaint)
+      y += 10f
+      canvas.drawLine(margin, y, pageWidth - margin, y, linePaint)
+      y += 16f
+    }
+
+    y += 12f
+    if (y > pageHeight - 130f) {
+      doc.finishPage(page)
+      pageNum++
+      page = doc.startPage(PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNum).create())
+      canvas = page.canvas
+      drawHeader(canvas, pageNum)
+      y = 130f
+    }
+
+    val boxLeft = pageWidth - margin - 255f
+    bgPaint.color = lightBgColor
+    canvas.drawRoundRect(RectF(boxLeft, y, pageWidth - margin, y + 86f), 8f, 8f, bgPaint)
+    canvas.drawText("Productos distintos:", boxLeft + 14f, y + 22f, bodyPaint)
+    canvas.drawText("${purchaseWithItems.items.size}", boxLeft + 150f, y + 22f, boldBodyPaint)
+    canvas.drawText("Unidades totales:", boxLeft + 14f, y + 40f, bodyPaint)
+    canvas.drawText(Formatters.formatQuantity(totalUnits), boxLeft + 150f, y + 40f, boldBodyPaint)
+    headingPaint.color = navyColor
+    canvas.drawText("COSTO TOTAL ($curCode):", boxLeft + 14f, y + 66f, headingPaint)
+    canvas.drawText(Formatters.formatMoney(purchase.totalCents, sym), boxLeft + 150f, y + 66f, headingPaint)
+
+    if (purchase.notes.isNotBlank()) {
+      canvas.drawText("Observaciones:", margin, y + 18f, boldBodyPaint)
+      canvas.drawText(purchase.notes.take(44), margin, y + 34f, mutedPaint)
+    }
+
+    canvas.drawText(
+      "Nexo Contable • Comprobante interno de entrada de inventario ($curCode).",
+      margin,
+      pageHeight - 40f,
       mutedPaint,
     )
 
@@ -339,15 +529,22 @@ class PdfGenerator(private val context: Context) {
       color = borderColor
       strokeWidth = 0.8f
     }
+    val logoBitmap = decodeBrandLogo()
 
     fun drawPageHeader(pCanvas: Canvas, pNum: Int) {
       bgPaint.color = navyColor
-      pCanvas.drawRect(0f, 0f, pageWidth.toFloat(), 84f, bgPaint)
-      pCanvas.drawText("${payload.config.businessName} (${payload.config.currencyCode})", margin, 30f, titlePaint)
-      pCanvas.drawText("${payload.type.title}  •  ${payload.type.subtitle}", margin, 48f, subWhitePaint)
+      pCanvas.drawRect(0f, 0f, pageWidth.toFloat(), 94f, bgPaint)
+      var textLeft = margin
+      if (logoBitmap != null && logoBitmap.width > 0 && logoBitmap.height > 0) {
+        val logoSize = 52f
+        pCanvas.drawBitmap(logoBitmap, null, RectF(margin, 20f, margin + logoSize, 20f + logoSize), null)
+        textLeft = margin + logoSize + 12f
+      }
+      pCanvas.drawText("${payload.config.businessName.take(36)} (${payload.config.currencyCode})", textLeft, 33f, titlePaint)
+      pCanvas.drawText("${payload.type.title}  •  ${payload.type.subtitle}", textLeft, 52f, subWhitePaint)
       val periodStr = "Período: ${Formatters.formatDate(payload.fromMs, payload.config.dateFormatPattern)} al ${Formatters.formatDate(payload.toMs, payload.config.dateFormatPattern)}"
       val metaStr = "$periodStr   |   Generado: ${Formatters.formatDateTime(System.currentTimeMillis(), payload.config.dateFormatPattern)}"
-      pCanvas.drawText(metaStr, margin, 66f, subWhitePaint)
+      pCanvas.drawText(metaStr, textLeft, 70f, subWhitePaint)
 
       pCanvas.drawText(
         "Nexo Contable • Herramienta de control interno administrativo (no fiscal) • Pág. $pNum",
@@ -358,7 +555,7 @@ class PdfGenerator(private val context: Context) {
     }
 
     drawPageHeader(canvas, pageNumber)
-    var y = 104f
+    var y = 112f
 
     if (payload.kpis.isNotEmpty()) {
       val colGap = 10f
@@ -426,7 +623,7 @@ class PdfGenerator(private val context: Context) {
           page = doc.startPage(PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNumber).create())
           canvas = page.canvas
           drawPageHeader(canvas, pageNumber)
-          y = 104f
+          y = 112f
           drawTableHeader()
         }
         if (rowIndex % 2 == 1) {
@@ -453,7 +650,7 @@ class PdfGenerator(private val context: Context) {
         page = doc.startPage(PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNumber).create())
         canvas = page.canvas
         drawPageHeader(canvas, pageNumber)
-        y = 104f
+        y = 112f
       }
       canvas.drawText(payload.footnote.take(105), margin, y, mutedPaint)
     }
@@ -461,6 +658,7 @@ class PdfGenerator(private val context: Context) {
     doc.finishPage(page)
     FileOutputStream(outFile).use { doc.writeTo(it) }
     doc.close()
+    logoBitmap?.recycle()
     outFile
   }
 
@@ -542,17 +740,18 @@ class PdfGenerator(private val context: Context) {
     val movementsInRange = movements.filter { it.timestamp in fromMs..toMs }
     val cashInRange = cashMovements.filter { it.timestamp in fromMs..toMs }
 
-    val totalSales = salesInRange.sumOf { it.sale.totalCents }
-    val totalCogs = salesInRange.sumOf { it.sale.totalCostCents }
-    val grossProfit = salesInRange.sumOf { it.sale.grossProfitCents }
+    val totalSales = salesInRange.sumOf { it.sale.netTotalCents }
+    val totalCogs = salesInRange.sumOf { it.sale.netCostCents }
+    val grossProfit = salesInRange.sumOf { it.sale.netGrossProfitCents }
     val totalPurchases = purchasesInRange.sumOf { it.purchase.totalCents }
     val accountsPayableAll = purchases.filter { !it.purchase.isPaid }.sumOf { it.purchase.totalCents }
     val totalExpenses = expensesInRange.sumOf { it.amountCents }
     val netOperatingProfit = grossProfit - totalExpenses
+    val hasReturnedSalesInRange = salesInRange.any { it.sale.hasReturns }
 
-    val cashSalesInRange = salesInRange.filter { it.sale.paymentMethod == PaymentMethod.CASH.label }.sumOf { it.sale.totalCents }
-    val transferSalesInRange = salesInRange.filter { it.sale.paymentMethod == PaymentMethod.TRANSFER.label }.sumOf { it.sale.totalCents }
-    val transfermovilSalesInRange = salesInRange.filter { it.sale.paymentMethod == PaymentMethod.TRANSFERMOVIL.label }.sumOf { it.sale.totalCents }
+    val cashSalesInRange = salesInRange.filter { it.sale.paymentMethod == PaymentMethod.CASH.label }.sumOf { it.sale.netTotalCents }
+    val transferSalesInRange = salesInRange.filter { it.sale.paymentMethod == PaymentMethod.TRANSFER.label }.sumOf { it.sale.netTotalCents }
+    val transfermovilSalesInRange = salesInRange.filter { it.sale.paymentMethod == PaymentMethod.TRANSFERMOVIL.label }.sumOf { it.sale.netTotalCents }
 
     return when (type) {
       ReportType.SALES -> ReportPayload(
@@ -561,7 +760,7 @@ class PdfGenerator(private val context: Context) {
         fromMs = fromMs,
         toMs = toMs,
         kpis = listOf(
-          ReportKpi("Ventas Totales", Formatters.formatMoney(totalSales, sym), blueColor),
+          ReportKpi("Ventas Netas", Formatters.formatMoney(totalSales, sym), blueColor),
           ReportKpi("Costo de Mercancía", Formatters.formatMoney(totalCogs, sym), slateColor),
           ReportKpi("Ganancia Bruta", Formatters.formatMoney(grossProfit, sym), if (grossProfit >= 0) greenColor else redColor),
           ReportKpi("Comprobantes", "${salesInRange.size}", navyColor),
@@ -572,18 +771,20 @@ class PdfGenerator(private val context: Context) {
           ReportChartBar("Costo", totalCogs, slateColor),
           ReportChartBar("Gan. Bruta", grossProfit.coerceAtLeast(0L), greenColor),
         ),
-        columns = listOf("Folio", "Fecha", "Pago", "Total", "Ganancia"),
+        columns = listOf("Folio", "Fecha", "Pago", "Total Neto", "Ganancia"),
         columnWeights = listOf(1.1f, 1.3f, 1.1f, 1.0f, 1.0f),
         rows = salesInRange.map {
           val sSym = it.sale.currencySymbol.ifBlank { sym }
+          val folio = if (it.sale.hasReturns) "${it.sale.receiptNumber}*" else it.sale.receiptNumber
           listOf(
-            it.sale.receiptNumber,
+            folio,
             Formatters.formatDateTime(it.sale.timestamp, df),
             it.sale.paymentMethod,
-            Formatters.formatMoney(it.sale.totalCents, sSym),
-            Formatters.formatMoney(it.sale.grossProfitCents, sSym),
+            Formatters.formatMoney(it.sale.netTotalCents, sSym),
+            Formatters.formatMoney(it.sale.netGrossProfitCents, sSym),
           )
         },
+        footnote = if (hasReturnedSalesInRange) "* Ventas con devolución parcial o total descontada en el total neto." else "",
       )
 
       ReportType.PURCHASES -> ReportPayload(
@@ -839,8 +1040,12 @@ class PdfGenerator(private val context: Context) {
     val shiftPurchases = purchases.filter { it.purchase.shiftId == shift.id }
     val shiftExpenses = expenses.filter { it.shiftId == shift.id }
     val shiftCash = cashMovements.filter { it.shiftId == shift.id }
-    val shiftWriteOffs = inventoryMovements.filter {
-      it.referenceType == "CUADRE_TURNO" && it.referenceId == shift.id
+    val shiftWriteOffs = inventoryMovements.filter { mv ->
+      mv.quantityDelta < 0.0 && (
+        (mv.referenceType == "CUADRE_TURNO" && mv.referenceId == shift.id) ||
+          ((mv.type == com.example.data.local.MovementType.LOSS || mv.type == com.example.data.local.MovementType.DAMAGED) &&
+            mv.timestamp >= shift.openedAt && (shift.closedAt == null || mv.timestamp <= shift.closedAt))
+        )
     }
 
     val salesCash = json?.optLong("salesCashCents", -1L)?.takeIf { it >= 0L }
@@ -861,20 +1066,29 @@ class PdfGenerator(private val context: Context) {
       ?: shiftExpenses.sumOf { it.amountCents }
     val purchaseCash = json?.optLong("purchasePaymentsCents", -1L)?.takeIf { it >= 0L }
       ?: shiftCash.filter { it.type == CashMovementType.PURCHASE_PAYMENT && it.paymentChannel == PaymentMethod.CASH.label }.sumOf { it.amountCents }
+    val returnsCash = json?.optLong("returnsCashCents", -1L)?.takeIf { it >= 0L }
+      ?: shiftCash.filter { it.type == CashMovementType.SALE_RETURN && it.paymentChannel == PaymentMethod.CASH.label }.sumOf { it.amountCents }
+    val returnsTransfer = json?.optLong("returnsTransferCents", -1L)?.takeIf { it >= 0L }
+      ?: shiftCash.filter {
+        it.type == CashMovementType.SALE_RETURN && (
+          it.paymentChannel == PaymentMethod.TRANSFER.label ||
+            it.paymentChannel == PaymentMethod.TRANSFERMOVIL.label
+          )
+      }.sumOf { it.amountCents }
     val expectedCash = shift.expectedCashCents
-      ?: (shift.openingCashCents + salesCash + manualIn - expensesCash - manualOut - purchaseCash)
+      ?: (shift.openingCashCents + salesCash + manualIn - expensesCash - manualOut - purchaseCash - returnsCash)
     val countedCash = shift.countedCashCents ?: 0L
     val cashDiff = shift.differenceCents ?: (countedCash - expectedCash)
 
-    val expectedTransfers = json?.optLong("transfersCents", salesTransfer + salesTransfermovil)
-      ?: (salesTransfer + salesTransfermovil)
+    val expectedTransfers = json?.optLong("transfersCents", salesTransfer + salesTransfermovil - returnsTransfer)
+      ?: (salesTransfer + salesTransfermovil - returnsTransfer)
     val reportedTransfers = json?.optLong("reportedTransferCents", 0L) ?: 0L
     val transferDiff = json?.optLong("transferDifferenceCents", reportedTransfers - expectedTransfers)
       ?: (reportedTransfers - expectedTransfers)
     val writeOffCents = json?.optLong("writeOffCents", 0L) ?: 0L
     val stockDiffCents = json?.optLong("stockDifferenceCents", 0L) ?: 0L
     val totalDigital = salesTransfer + salesTransfermovil
-    val totalCashOutflows = expensesCash + purchaseCash + manualOut
+    val totalCashOutflows = expensesCash + purchaseCash + manualOut + returnsCash
     val totalSalesAll = salesCash + totalDigital + salesCard
 
     val kpis = mutableListOf(
@@ -1105,6 +1319,11 @@ class PdfGenerator(private val context: Context) {
       listOf("(-) Gastos en efectivo", "Total gastos turno: ${Formatters.formatMoney(expensesTotal, sym)}", Formatters.formatMoney(expensesCash, sym)),
       listOf("(-) Compras en efectivo", "Pagos de mercancía en efectivo", Formatters.formatMoney(purchaseCash, sym)),
       listOf("(-) Salidas manuales caja", "Retiros manuales en efectivo", Formatters.formatMoney(manualOut, sym)),
+    )
+    if (returnsCash > 0L) {
+      summaryRows += listOf("(-) Devoluciones en efectivo", "Reembolsos a clientes en efectivo", Formatters.formatMoney(returnsCash, sym))
+    }
+    summaryRows += listOf(
       listOf("(=) Efectivo esperado", "Saldo teórico en caja", Formatters.formatMoney(expectedCash, sym)),
       listOf("(=) Efectivo contado", "Conteo físico reportado", Formatters.formatMoney(countedCash, sym)),
       listOf(
@@ -1117,10 +1336,11 @@ class PdfGenerator(private val context: Context) {
         Formatters.formatMoney(cashDiff, sym, includeSign = true),
       ),
     )
-    if (totalDigital > 0L || reportedTransfers > 0L) {
+    if (totalDigital > 0L || reportedTransfers > 0L || returnsTransfer > 0L) {
+      val devolSuffix = if (returnsTransfer > 0L) " | Devol. ${Formatters.formatMoney(returnsTransfer, sym)}" else ""
       summaryRows += listOf(
         "Transferencias / Transfermóvil",
-        "Sistema ${Formatters.formatMoney(expectedTransfers, sym)} | Rep. ${Formatters.formatMoney(reportedTransfers, sym)}",
+        "Sistema ${Formatters.formatMoney(expectedTransfers, sym)} | Rep. ${Formatters.formatMoney(reportedTransfers, sym)}$devolSuffix",
         "Dif. ${Formatters.formatMoney(transferDiff, sym, includeSign = true)}",
       )
     }
@@ -1173,6 +1393,14 @@ class PdfGenerator(private val context: Context) {
         Formatters.formatMoney(s.sale.totalCents, sym, includeSign = true),
       )
     }
+    shiftCash.filter { it.type == CashMovementType.SALE_RETURN }.forEach { ret ->
+      opRows += listOf(
+        Formatters.formatDateTime(ret.timestamp, df),
+        ret.description,
+        ret.paymentChannel,
+        Formatters.formatMoney(-ret.amountCents, sym, includeSign = true),
+      )
+    }
     shiftExpenses.forEach { e ->
       opRows += listOf(
         Formatters.formatDate(e.expenseDate, df),
@@ -1207,6 +1435,27 @@ class PdfGenerator(private val context: Context) {
       )
     }
 
+    val lowStockJson = json?.optJSONArray("lowStockProducts")
+    if (lowStockJson != null && lowStockJson.length() > 0) {
+      val lowRows = (0 until lowStockJson.length()).mapNotNull { idx ->
+        val o = lowStockJson.optJSONObject(idx) ?: return@mapNotNull null
+        listOf(
+          o.optString("code", ""),
+          o.optString("name", ""),
+          Formatters.formatQuantity(o.optDouble("stock", 0.0)),
+          Formatters.formatQuantity(o.optDouble("minStock", 0.0)),
+        )
+      }
+      if (lowRows.isNotEmpty()) {
+        drawStyledTable(
+          sectionTitle = "Productos con Stock Bajo al Cierre",
+          columns = listOf("Código", "Producto", "Stock", "Mínimo"),
+          weights = listOf(1.0f, 2.2f, 0.9f, 0.9f),
+          rows = lowRows,
+        )
+      }
+    }
+
     if (shift.notes.isNotBlank()) {
       ensureSpace(32f)
       canvas.drawText("Observaciones del turno: ${shift.notes.take(92)}", margin, y, mutedPaint)
@@ -1215,6 +1464,7 @@ class PdfGenerator(private val context: Context) {
     logoBitmap?.recycle()
     doc.finishPage(page)
     FileOutputStream(outFile).use { doc.writeTo(it) }
+    doc.close()
     outFile
   }
 
@@ -1226,10 +1476,19 @@ class PdfGenerator(private val context: Context) {
     var pageNumber = 1
     var page = doc.startPage(PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNumber).create())
     var canvas = page.canvas
-    val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = navyColor; textSize = 16f; typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD) }
+    val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; textSize = 16f; typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD) }
     val body = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(15, 23, 42); textSize = 11f }
-    canvas.drawText(title, margin, 60f, paint)
-    var y = 92f
+    val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = navyColor }
+    val logoBitmap = decodeBrandLogo()
+    canvas.drawRect(0f, 0f, pageWidth.toFloat(), 76f, bgPaint)
+    var titleX = margin
+    if (logoBitmap != null && logoBitmap.width > 0 && logoBitmap.height > 0) {
+      val logoSize = 44f
+      canvas.drawBitmap(logoBitmap, null, RectF(margin, 16f, margin + logoSize, 16f + logoSize), null)
+      titleX = margin + logoSize + 12f
+    }
+    canvas.drawText(title, titleX, 44f, paint)
+    var y = 100f
     lines.forEach { line ->
       if (y > pageHeight - 60f) {
         doc.finishPage(page)
@@ -1244,6 +1503,7 @@ class PdfGenerator(private val context: Context) {
     doc.finishPage(page)
     FileOutputStream(out).use { doc.writeTo(it) }
     doc.close()
+    logoBitmap?.recycle()
     out
   }
 }

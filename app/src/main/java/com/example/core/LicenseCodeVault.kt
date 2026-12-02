@@ -1,9 +1,7 @@
 package com.example.core
 
 import android.content.Context
-import android.security.keystore.KeyGenParameterSpec
-import android.security.keystore.KeyProperties
-import android.util.Base64
+import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
@@ -21,15 +19,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
-import java.nio.charset.StandardCharsets
-import java.security.KeyStore
-import java.security.MessageDigest
 import java.security.SecureRandom
-import javax.crypto.Cipher
-import javax.crypto.KeyGenerator
-import javax.crypto.SecretKey
-import javax.crypto.spec.GCMParameterSpec
-import javax.crypto.spec.SecretKeySpec
+import java.util.Calendar
 
 private val Context.licenseDataStore by preferencesDataStore(name = "nexo_license_prefs")
 
@@ -51,10 +42,10 @@ data class LicenseReserveState(
 /**
  * Bóveda local de licencias.
  *
- * - Los 300 códigos vienen embebidos en el APK (ofuscados) y se guardan cifrados
- *   en DataStore con AES/GCM y clave de Android Keystore cuando está disponible.
- * - La UI solo ve números de línea; nunca códigos completos.
- * - El usuario solicita un número, contacta al propietario, pega el código y se activa un mes.
+ * - Valida códigos mediante hashes SHA-256 irreversibles (EmbeddedLicenseCodes), sin almacenar códigos en claro
+ *   ni claves de respaldo en memoria.
+ * - Soporta activación secuencial de múltiples códigos manteniendo el día ancla del mes calendario
+ *   (por ejemplo, 12 códigos consecutivos = 1 año calendario exacto).
  * - Los números usados persisten en DataStore, separados de la base de datos comercial.
  */
 class LicenseCodeVault(private val context: Context) {
@@ -62,14 +53,12 @@ class LicenseCodeVault(private val context: Context) {
   companion object {
     const val EXPECTED_CODES = 300
     const val TRIAL_DURATION_MS = 7L * 24L * 60L * 60L * 1000L
-    private const val KEY_ALIAS = "nexo_license_reserve_key_v1"
-    private const val KEYSTORE = "AndroidKeyStore"
 
-    private val KEY_ENCRYPTED = stringPreferencesKey("encrypted_reserve")
     private val KEY_USED = stringPreferencesKey("used_code_numbers")
     private val KEY_REQUESTED = intPreferencesKey("requested_code_number")
     private val KEY_ACTIVATED = longPreferencesKey("license_activated_at")
     private val KEY_EXPIRES = longPreferencesKey("license_expires_at")
+    private val KEY_ANCHOR_DAY = intPreferencesKey("license_anchor_day")
     private val KEY_MAX_SEEN = longPreferencesKey("license_max_seen_ms")
     private val KEY_TRIAL = longPreferencesKey("license_trial_started_at")
   }
@@ -78,9 +67,8 @@ class LicenseCodeVault(private val context: Context) {
   private val mutex = Mutex()
   private val secureRandom = SecureRandom()
 
-  private var codes: List<String> = emptyList()
+  private var reserveReady: Boolean = false
   private var usedNumbers: Set<Int> = emptySet()
-  private var encryptionKey: SecretKey? = null
 
   private val _state = MutableStateFlow(LicenseReserveState())
   val state: StateFlow<LicenseReserveState> = _state.asStateFlow()
@@ -91,41 +79,27 @@ class LicenseCodeVault(private val context: Context) {
 
   private suspend fun load() = withContext(Dispatchers.IO) {
     mutex.withLock {
-      val prefs = context.licenseDataStore.data.first()
-      val encrypted = prefs[KEY_ENCRYPTED]
-      var loaded = false
-      if (!encrypted.isNullOrBlank()) {
-        try {
-          codes = decrypt(encrypted).let { json ->
-            val arr = JSONArray(json)
-            List(arr.length()) { i -> arr.getString(i) }
-          }
-          loaded = codes.size == EXPECTED_CODES
-        } catch (_: Exception) {
-          loaded = false
-        }
-      }
-      if (!loaded) {
-        codes = EmbeddedLicenseCodes.all()
-        val arr = JSONArray()
-        codes.forEach { arr.put(it) }
-        context.licenseDataStore.edit { it[KEY_ENCRYPTED] = encrypt(arr.toString()) }
-      }
-      usedNumbers = parseNumbers(prefs[KEY_USED])
-      var trialStart = prefs[KEY_TRIAL] ?: 0L
-      if (trialStart <= 0L) {
-        trialStart = System.currentTimeMillis()
-        context.licenseDataStore.edit { it[KEY_TRIAL] = trialStart }
-      }
-      publishStateLocked(
-        imported = codes.size == EXPECTED_CODES,
-        requested = prefs[KEY_REQUESTED],
-        activatedAt = prefs[KEY_ACTIVATED],
-        expiresAt = prefs[KEY_EXPIRES],
-        trialStartedAt = trialStart,
-        maxSeen = prefs[KEY_MAX_SEEN] ?: 0L,
-      )
+      loadLocked()
     }
+  }
+
+  private suspend fun loadLocked() {
+    val prefs = context.licenseDataStore.data.first()
+    reserveReady = EmbeddedLicenseCodes.count() == EXPECTED_CODES
+    usedNumbers = parseNumbers(prefs[KEY_USED])
+    var trialStart = prefs[KEY_TRIAL] ?: 0L
+    if (trialStart <= 0L) {
+      trialStart = System.currentTimeMillis()
+      context.licenseDataStore.edit { it[KEY_TRIAL] = trialStart }
+    }
+    publishStateLocked(
+      imported = reserveReady,
+      requested = prefs[KEY_REQUESTED],
+      activatedAt = prefs[KEY_ACTIVATED],
+      expiresAt = prefs[KEY_EXPIRES],
+      trialStartedAt = trialStart,
+      maxSeen = prefs[KEY_MAX_SEEN] ?: 0L,
+    )
   }
 
   private fun publishStateLocked(
@@ -150,14 +124,18 @@ class LicenseCodeVault(private val context: Context) {
     )
   }
 
-  private suspend fun prefsValue(key: androidx.datastore.preferences.core.Preferences.Key<Long>): Long? =
+  private suspend fun prefsValue(key: Preferences.Key<Long>): Long? =
+    context.licenseDataStore.data.first()[key]
+
+  private suspend fun prefsValueInt(key: Preferences.Key<Int>): Int? =
     context.licenseDataStore.data.first()[key]
 
   /** Elige un número de línea aleatorio nunca usado. Devuelve solo el número. */
   suspend fun requestNextCode(): Result<Int> = withContext(Dispatchers.IO) {
     runCatching {
       mutex.withLock {
-        if (codes.size != EXPECTED_CODES) throw IllegalStateException("Primero importa el archivo de códigos.")
+        if (!reserveReady) loadLocked()
+        if (!reserveReady) throw IllegalStateException("La reserva de códigos no está disponible.")
         val available = (1..EXPECTED_CODES).filterNot { it in usedNumbers }
         if (available.isEmpty()) throw IllegalStateException("No quedan códigos disponibles. Comunica al propietario para que renueve la reserva.")
         val number = available[secureRandom.nextInt(available.size)]
@@ -175,10 +153,14 @@ class LicenseCodeVault(private val context: Context) {
     }
   }
 
-  /** Valida el código pegado contra la línea solicitada y activa un mes calendario. */
+  /**
+   * Valida el código pegado contra el hash SHA-256 del número solicitado y suma 1 mes calendario exacto.
+   * Si ya existe una licencia vigente, suma desde la fecha de vencimiento preservando el día ancla.
+   */
   suspend fun activatePastedCode(number: Int, pasted: String): Result<Long> = withContext(Dispatchers.IO) {
     runCatching {
       mutex.withLock {
+        if (!reserveReady) loadLocked()
         val requested = prefsValueInt(KEY_REQUESTED)
         if (requested == null || requested != number) {
           throw IllegalStateException("Solicita un número de código antes de activar.")
@@ -186,18 +168,23 @@ class LicenseCodeVault(private val context: Context) {
         if (number !in 1..EXPECTED_CODES || number in usedNumbers) {
           throw IllegalStateException("Ese número de código ya fue utilizado en esta instalación.")
         }
-        if (codes.size != EXPECTED_CODES) throw IllegalStateException("No hay una reserva de códigos válida.")
-        val expected = codes[number - 1]
-        val pastedHash = sha256(pasted.trim().uppercase())
-        val expectedHash = sha256(expected)
-        if (!MessageDigest.isEqual(pastedHash, expectedHash)) {
+        if (!reserveReady) throw IllegalStateException("No hay una reserva de códigos válida.")
+        if (!EmbeddedLicenseCodes.matches(number, pasted)) {
           throw IllegalStateException("El código no corresponde al número solicitado. Verifica la línea indicada.")
         }
 
+        val prefsSnapshot = context.licenseDataStore.data.first()
         val now = System.currentTimeMillis()
-        val currentExpiry = prefsValue(KEY_EXPIRES)
-        val base = if (currentExpiry != null && currentExpiry > now) currentExpiry else now
-        val newExpiry = Formatters.addCalendarMonths(base, 1)
+        val maxSeen = maxOf(prefsSnapshot[KEY_MAX_SEEN] ?: 0L, now)
+        val currentExpiry = prefsSnapshot[KEY_EXPIRES]
+        val isExtendingActive = currentExpiry != null && currentExpiry > maxSeen
+        val base = if (isExtendingActive) currentExpiry else now
+        val anchorDay = if (isExtendingActive) {
+          prefsSnapshot[KEY_ANCHOR_DAY]?.takeIf { it in 1..31 } ?: dayOfMonth(base)
+        } else {
+          dayOfMonth(base)
+        }
+        val newExpiry = Formatters.addCalendarMonthsWithAnchor(base, 1, anchorDay)
 
         context.licenseDataStore.edit { prefs ->
           val updated = parseNumbers(prefs[KEY_USED]).toMutableSet()
@@ -208,7 +195,8 @@ class LicenseCodeVault(private val context: Context) {
           prefs.remove(KEY_REQUESTED)
           prefs[KEY_ACTIVATED] = now
           prefs[KEY_EXPIRES] = newExpiry
-          prefs[KEY_MAX_SEEN] = maxOf(prefs[KEY_MAX_SEEN] ?: 0L, now)
+          prefs[KEY_ANCHOR_DAY] = anchorDay
+          prefs[KEY_MAX_SEEN] = maxSeen
         }
         usedNumbers = parseNumbers(context.licenseDataStore.data.first()[KEY_USED])
         publishStateLocked(
@@ -217,24 +205,28 @@ class LicenseCodeVault(private val context: Context) {
           activatedAt = now,
           expiresAt = newExpiry,
           trialStartedAt = prefsValue(KEY_TRIAL) ?: now,
-          maxSeen = now,
+          maxSeen = maxSeen,
         )
         newExpiry
       }
     }
   }
 
-  private suspend fun prefsValueInt(key: androidx.datastore.preferences.core.Preferences.Key<Int>): Int? =
-    context.licenseDataStore.data.first()[key]
+  private fun dayOfMonth(timestampMs: Long): Int {
+    val cal = Calendar.getInstance()
+    cal.timeInMillis = timestampMs
+    return cal.get(Calendar.DAY_OF_MONTH)
+  }
 
   fun recordObservedTime(nowMs: Long = System.currentTimeMillis()) {
     scope.launch {
       mutex.withLock {
+        if (!reserveReady) loadLocked()
         val prev = prefsValue(KEY_MAX_SEEN) ?: 0L
         if (nowMs > prev) {
           context.licenseDataStore.edit { it[KEY_MAX_SEEN] = nowMs }
           publishStateLocked(
-            imported = codes.size == EXPECTED_CODES,
+            imported = reserveReady,
             requested = prefsValueInt(KEY_REQUESTED),
             activatedAt = prefsValue(KEY_ACTIVATED),
             expiresAt = prefsValue(KEY_EXPIRES),
@@ -306,58 +298,5 @@ class LicenseCodeVault(private val context: Context) {
     } catch (_: Exception) {
       emptySet()
     }
-  }
-
-  private fun sha256(value: String): ByteArray =
-    MessageDigest.getInstance("SHA-256").digest(value.toByteArray(StandardCharsets.UTF_8))
-
-  private fun getKey(): SecretKey {
-    encryptionKey?.let { return it }
-    val key = try {
-      val ks = KeyStore.getInstance(KEYSTORE).apply { load(null) }
-      val existing = ks.getEntry(KEY_ALIAS, null)
-      if (existing is KeyStore.SecretKeyEntry) {
-        existing.secretKey
-      } else {
-        val spec = KeyGenParameterSpec.Builder(
-          KEY_ALIAS,
-          KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
-        )
-          .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-          .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-          .setKeySize(256)
-          .build()
-        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE)
-        generator.init(spec)
-        generator.generateKey()
-      }
-    } catch (_: Exception) {
-      // Entornos sin AndroidKeyStore (tests JVM): clave solo en memoria.
-      // En un dispositivo real siempre se usa Android Keystore.
-      val bytes = ByteArray(32).also { secureRandom.nextBytes(it) }
-      SecretKeySpec(bytes, "AES")
-    }
-    encryptionKey = key
-    return key
-  }
-
-  private fun encrypt(plain: String): String {
-    val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-    cipher.init(Cipher.ENCRYPT_MODE, getKey())
-    val iv = cipher.iv
-    val encrypted = cipher.doFinal(plain.toByteArray(StandardCharsets.UTF_8))
-    val combined = ByteArray(iv.size + encrypted.size)
-    System.arraycopy(iv, 0, combined, 0, iv.size)
-    System.arraycopy(encrypted, 0, combined, iv.size, encrypted.size)
-    return Base64.encodeToString(combined, Base64.NO_WRAP)
-  }
-
-  private fun decrypt(encoded: String): String {
-    val combined = Base64.decode(encoded, Base64.NO_WRAP)
-    val iv = combined.copyOfRange(0, 12)
-    val encrypted = combined.copyOfRange(12, combined.size)
-    val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-    cipher.init(Cipher.DECRYPT_MODE, getKey(), GCMParameterSpec(128, iv))
-    return String(cipher.doFinal(encrypted), StandardCharsets.UTF_8)
   }
 }

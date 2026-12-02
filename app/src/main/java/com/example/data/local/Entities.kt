@@ -24,6 +24,7 @@ enum class CashMovementType(val label: String, val isIncome: Boolean) {
   PURCHASE_PAYMENT("Pago de compra", false),
   EXPENSE("Gasto", false),
   MANUAL_OUT("Salida de dinero", false),
+  SALE_RETURN("Devolución de venta", false),
 }
 
 enum class ExpenseCategory(val label: String) {
@@ -147,7 +148,16 @@ data class SaleEntity(
   val performedBy: String,
   val timestamp: Long = System.currentTimeMillis(),
   val shiftId: Long? = null,
-)
+  val returnedCents: Long = 0L,
+  val returnedCostCents: Long = 0L,
+  val returnNotes: String = "",
+) {
+  val netTotalCents: Long get() = (totalCents - returnedCents).coerceAtLeast(0L)
+  val netCostCents: Long get() = (totalCostCents - returnedCostCents).coerceAtLeast(0L)
+  val netGrossProfitCents: Long get() = netTotalCents - netCostCents
+  val hasReturns: Boolean get() = returnedCents > 0L || returnNotes.isNotBlank()
+  val isFullyReturned: Boolean get() = totalCents > 0L && returnedCents >= totalCents
+}
 
 @Entity(
   tableName = "sale_items",
@@ -172,7 +182,10 @@ data class SaleItemEntity(
   val unitCostCents: Long,
   val lineTotalCents: Long,
   val lineCostCents: Long,
-)
+  val returnedQuantity: Double = 0.0,
+) {
+  val remainingReturnableQuantity: Double get() = (quantity - returnedQuantity).coerceAtLeast(0.0)
+}
 
 @Entity(
   tableName = "purchases",

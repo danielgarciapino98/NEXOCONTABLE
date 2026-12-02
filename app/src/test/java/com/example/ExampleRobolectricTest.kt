@@ -2,6 +2,8 @@ package com.example
 
 import android.content.Context
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -174,15 +176,24 @@ class ExampleRobolectricTest {
     composeTestRule.onNodeWithTag("dashboard_close_shift_button").performClick()
     composeTestRule.waitForIdle()
 
-    // Open Baja / ajuste modal -> product selector dropdown is displayed
+    // Open Baja / ajuste modal -> product selector dropdown and Consumo trabajador reason are displayed
     composeTestRule.onNodeWithTag("shift_writeoff_dialog_button").performScrollTo().performClick()
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("shift_writeoff_product_dropdown").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Consumo trabajador").assertIsDisplayed()
     composeTestRule.onNodeWithText("Cancelar").performClick()
     composeTestRule.waitForIdle()
 
-    // Enter 2 bajas on the product row -> Conteo final updates to 8
-    composeTestRule.onNodeWithTag("shift_writeoff_$productId").performScrollTo().performTextReplacement("2")
+    // Tap product card -> opens unified Conteo físico / Baja o consumo modal
+    composeTestRule.onNodeWithTag("shift_product_card_$productId").performScrollTo().performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("shift_product_mode_writeoff").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("shift_product_mode_count").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Cancelar").performClick()
+    composeTestRule.waitForIdle()
+
+    // Enter physical count 8 on the single inline field (deficit 2)
+    composeTestRule.onNodeWithTag("shift_final_stock_$productId").performScrollTo().performTextReplacement("8")
     composeTestRule.waitForIdle()
 
     // Count 500.00 CUP cash and confirm close -> triggers discrepancy confirmation dialog due to 2 bajas
@@ -224,5 +235,132 @@ class ExampleRobolectricTest {
     val restoredStock = runBlocking { app.container.database.productDao().getById(productId)?.stock }
     assertTrue(restoredStock != null && kotlin.math.abs(restoredStock - 10.0) < 0.001)
   }
+
+  @Test
+  fun `multi-cart tabs and scalable purchase entry search dialog display and filter cleanly`() {
+    val app = ApplicationProvider.getApplicationContext<NexoApplication>()
+    runBlocking {
+      app.container.repository.setupBusinessAndAdmin(
+        businessName = "Bodega UI",
+        ownerName = "Laura",
+        username = "admin",
+        password = "1234",
+        currencyCode = "CUP",
+        currencySymbol = "CUP ",
+        initialCashCents = 10_000L,
+      ).getOrThrow()
+      app.container.repository.login("admin", "1234").getOrThrow()
+      app.container.repository.saveProduct(null, "UI-777", "Galletas Dulces", "", "Dulces", 100L, 200L, 15.0, 2.0, performedBy = "admin").getOrThrow()
+      app.container.repository.saveProduct(null, "UI-888", "Jugo Piña", "", "Bebidas", 150L, 300L, 10.0, 2.0, performedBy = "admin").getOrThrow()
+    }
+
+    val viewModel = com.example.ui.NexoViewModel(
+      repository = app.container.repository,
+      backupManager = app.container.backupManager,
+      pdfGenerator = app.container.pdfGenerator,
+      imageStore = app.container.imageStore,
+    )
+
+    composeTestRule.setContent {
+      com.example.ui.theme.NexoContableTheme {
+        NexoContableRoot(viewModel = viewModel)
+      }
+    }
+
+    composeTestRule.waitUntil(timeoutMillis = 10_000) {
+      composeTestRule.onAllNodesWithTag("nav_sales").fetchSemanticsNodes().isNotEmpty()
+    }
+
+    // Sales screen multi-cart tabs
+    composeTestRule.onNodeWithTag("nav_sales").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("pos_add_cart_button").assertIsDisplayed().performClick()
+    composeTestRule.waitForIdle()
+    assertTrue(viewModel.saleCartTabs.value.size == 2)
+    composeTestRule.onNodeWithTag("add_to_cart_UI-777").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("pos_open_cart_button").assertIsDisplayed()
+
+    // Finance screen -> open scalable entry dialog with search + camera scan
+    composeTestRule.onNodeWithTag("nav_finance").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("finance_new_purchase_button").performClick()
+    composeTestRule.waitUntil(timeoutMillis = 5_000) {
+      composeTestRule.onAllNodesWithTag("purchase_product_search").fetchSemanticsNodes().isNotEmpty()
+    }
+    composeTestRule.onNodeWithTag("purchase_scan_barcode_button").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("purchase_product_search").performTextInput("Galletas")
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithText("Galletas Dulces").assertIsDisplayed()
+  }
+
+  @Test
+  fun `finance scan gating, unknown product prompt, and closed shift Capital+ lock work end-to-end`() {
+    val app = ApplicationProvider.getApplicationContext<NexoApplication>()
+    runBlocking {
+      app.container.repository.setupBusinessAndAdmin(
+        businessName = "Bodega Finance",
+        ownerName = "Laura",
+        username = "admin",
+        password = "1234",
+        currencyCode = "CUP",
+        currencySymbol = "CUP ",
+        initialCashCents = 0L,
+      ).getOrThrow()
+      app.container.repository.login("admin", "1234").getOrThrow()
+      app.container.repository.saveProduct(null, "FIN-100", "Pan Blanco", "", "Alimentos", 100L, 200L, 10.0, 2.0, performedBy = "admin").getOrThrow()
+    }
+
+    val viewModel = com.example.ui.NexoViewModel(
+      repository = app.container.repository,
+      backupManager = app.container.backupManager,
+      pdfGenerator = app.container.pdfGenerator,
+      imageStore = app.container.imageStore,
+    )
+
+    composeTestRule.setContent {
+      com.example.ui.theme.NexoContableTheme {
+        NexoContableRoot(viewModel = viewModel)
+      }
+    }
+
+    composeTestRule.waitUntil(timeoutMillis = 10_000) {
+      composeTestRule.onAllNodesWithTag("nav_finance").fetchSemanticsNodes().isNotEmpty()
+    }
+
+    // Navigate to Finance while shift is CLOSED
+    composeTestRule.onNodeWithTag("nav_finance").performClick()
+    composeTestRule.waitForIdle()
+
+    // Scanning BEFORE opening "Nueva entrada" does nothing
+    viewModel.handleHardwareScan("NO-EXISTE-ANTES")
+    composeTestRule.waitForIdle()
+    assertTrue(composeTestRule.onAllNodesWithText("Código no encontrado").fetchSemanticsNodes().isEmpty())
+
+    // Open "Nueva entrada"
+    composeTestRule.onNodeWithTag("finance_new_purchase_button").performClick()
+    composeTestRule.waitUntil(timeoutMillis = 5_000) {
+      composeTestRule.onAllNodesWithTag("purchase_product_search").fetchSemanticsNodes().isNotEmpty()
+    }
+
+    // Closed shift: Efectivo & Transferencia disabled, Capital+ selected
+    composeTestRule.onNodeWithTag("purchase_payment_chip_cash").performScrollTo().assertIsNotEnabled()
+    composeTestRule.onNodeWithTag("purchase_payment_chip_transfer").performScrollTo().assertIsNotEnabled()
+    composeTestRule.onNodeWithTag("purchase_payment_chip_owner").performScrollTo().assertIsSelected()
+
+    // Scanning unknown code while dialog is open triggers confirmation prompt -> pre-fills new product form
+    viewModel.handleHardwareScan("NO-EXISTE-99")
+    composeTestRule.waitUntil(timeoutMillis = 5_000) {
+      composeTestRule.onAllNodesWithTag("purchase_missing_code_confirm").fetchSemanticsNodes().isNotEmpty()
+    }
+    composeTestRule.onNodeWithText("Código no encontrado").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("purchase_missing_code_confirm").performClick()
+
+    composeTestRule.waitUntil(timeoutMillis = 5_000) {
+      composeTestRule.onAllNodesWithText("Nuevo producto para entrada").fetchSemanticsNodes().isNotEmpty()
+    }
+    composeTestRule.onNodeWithText("NO-EXISTE-99").assertIsDisplayed()
+  }
 }
+
 

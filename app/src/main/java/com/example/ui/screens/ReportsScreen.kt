@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -55,8 +56,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.core.DashboardPeriod
 import com.example.core.Formatters
 import com.example.data.local.PaymentMethod
@@ -183,29 +186,61 @@ fun ReportsScreen(
                 fromMs = s
                 toMs = e
               },
-              contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-              modifier = Modifier.weight(1f),
+              contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
+              modifier = Modifier.weight(1f).heightIn(min = 44.dp),
             ) {
-              Text(period.label, maxLines = 1)
+              Text(
+                text = period.label,
+                fontSize = 12.sp,
+                maxLines = 1,
+                softWrap = false,
+                textAlign = TextAlign.Center,
+              )
             }
           }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
           OutlinedButton(
             onClick = { pickingStart = true },
-            modifier = Modifier.weight(1f),
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
           ) {
             Icon(Icons.Outlined.DateRange, contentDescription = null, modifier = Modifier.size(16.dp))
-            Spacer(Modifier.width(4.dp))
-            Text("Desde: ${Formatters.formatDate(fromMs, df)}", maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Spacer(Modifier.width(6.dp))
+            Column {
+              Text(
+                text = "Desde",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+              Text(
+                text = Formatters.formatDate(fromMs, df),
+                style = MaterialTheme.typography.labelLarge,
+                maxLines = 1,
+                softWrap = false,
+              )
+            }
           }
           OutlinedButton(
             onClick = { pickingEnd = true },
-            modifier = Modifier.weight(1f),
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
           ) {
             Icon(Icons.Outlined.DateRange, contentDescription = null, modifier = Modifier.size(16.dp))
-            Spacer(Modifier.width(4.dp))
-            Text("Hasta: ${Formatters.formatDate(toMs, df)}", maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Spacer(Modifier.width(6.dp))
+            Column {
+              Text(
+                text = "Hasta",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+              Text(
+                text = Formatters.formatDate(toMs, df),
+                style = MaterialTheme.typography.labelLarge,
+                maxLines = 1,
+                softWrap = false,
+              )
+            }
           }
         }
       }
@@ -218,12 +253,12 @@ fun ReportsScreen(
           Button(
             onClick = { onSharePdf(payload) },
             enabled = !isBusy,
-            contentPadding = PaddingValues(horizontal = 10.dp),
-            modifier = Modifier.weight(1f).height(48.dp).testTag("report_share_pdf_button"),
+            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
+            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("report_share_pdf_button"),
           ) {
             Icon(Icons.Outlined.Share, contentDescription = null, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(4.dp))
-            Text("Compartir", maxLines = 1)
+            Text("Compartir", fontSize = 12.sp, maxLines = 1, softWrap = false)
           }
           OutlinedButton(
             onClick = {
@@ -231,22 +266,22 @@ fun ReportsScreen(
               savePdfLauncher.launch(fileName)
             },
             enabled = !isBusy,
-            contentPadding = PaddingValues(horizontal = 10.dp),
-            modifier = Modifier.weight(1f).height(48.dp).testTag("report_save_pdf_button"),
+            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
+            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("report_save_pdf_button"),
           ) {
             Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(4.dp))
-            Text("Guardar", maxLines = 1)
+            Text("Guardar", fontSize = 12.sp, maxLines = 1, softWrap = false)
           }
           OutlinedButton(
             onClick = { onPrintPdf(context, payload) },
             enabled = !isBusy,
-            contentPadding = PaddingValues(horizontal = 10.dp),
-            modifier = Modifier.weight(1f).height(48.dp).testTag("report_print_pdf_button"),
+            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
+            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("report_print_pdf_button"),
           ) {
             Icon(Icons.Outlined.Print, contentDescription = null, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(4.dp))
-            Text("Imprimir", maxLines = 1)
+            Text("Imprimir", fontSize = 12.sp, maxLines = 1, softWrap = false)
           }
         }
       }

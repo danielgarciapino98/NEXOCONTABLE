@@ -1,5 +1,6 @@
 package com.example.data.backup
 
+import android.content.Context
 import androidx.room.withTransaction
 import com.example.core.LocalImageStore
 import com.example.data.local.BusinessConfigEntity
@@ -28,8 +29,17 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.OutputStream
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 
 data class BackupPreview(
   val formatVersion: Int,
@@ -41,7 +51,9 @@ data class BackupPreview(
   val expensesCount: Int,
   val accountsCount: Int,
   val auditsCount: Int,
-  val rawJson: String,
+  val rawJson: String = "",
+  val cachedZipFilePath: String? = null,
+  val isZip: Boolean = false,
 )
 
 class BackupException(message: String) : IllegalStateException(message)
@@ -49,63 +61,110 @@ class BackupException(message: String) : IllegalStateException(message)
 class BackupManager(
   private val db: NexoDatabase,
   private val imageStore: LocalImageStore? = null,
+  private val context: Context? = null,
 ) {
 
   companion object {
     const val FORMAT_VERSION = 4
     const val MIN_SUPPORTED_VERSION = 1
     const val APP_SIGNATURE = "NEXO_CONTABLE_BACKUP"
+    const val ZIP_ENTRY_DB = "nexo_contable.db"
+    const val ZIP_ENTRY_JSON = "backup_data.json"
+    const val ZIP_ENTRY_CHECKSUM = "checksum.sha256"
+  }
+
+  private data class BackupSnapshot(
+    val config: BusinessConfigEntity,
+    val users: List<UserAccountEntity>,
+    val products: List<ProductEntity>,
+    val movements: List<InventoryMovementEntity>,
+    val sales: List<SaleEntity>,
+    val saleItems: List<SaleItemEntity>,
+    val purchases: List<PurchaseEntity>,
+    val purchaseItems: List<PurchaseItemEntity>,
+    val expenses: List<ExpenseEntity>,
+    val cashMovements: List<CashMovementEntity>,
+    val paymentAccounts: List<PaymentAccountEntity>,
+    val denominations: List<CashDenominationEntity>,
+    val cashAudits: List<CashAuditEntity>,
+    val invAudits: List<InventoryAuditEntity>,
+    val invAuditItems: List<InventoryAuditItemEntity>,
+    val workShifts: List<WorkShiftEntity>,
+  )
+
+  private suspend fun collectSnapshot(): BackupSnapshot {
+    val config = db.businessConfigDao().getConfig()
+      ?: throw BackupException("No hay configuración de negocio para respaldar.")
+    return BackupSnapshot(
+      config = config,
+      users = db.userAccountDao().getAllUsers(),
+      products = db.productDao().getAllProducts(),
+      movements = db.inventoryMovementDao().getAll(),
+      sales = db.saleDao().getAllSales(),
+      saleItems = db.saleDao().getAllSaleItems(),
+      purchases = db.purchaseDao().getAllPurchases(),
+      purchaseItems = db.purchaseDao().getAllPurchaseItems(),
+      expenses = db.expenseDao().getAll(),
+      cashMovements = db.cashMovementDao().getAll(),
+      paymentAccounts = db.paymentAccountDao().getAll(),
+      denominations = db.cashDenominationDao().getAll(),
+      cashAudits = db.cashAuditDao().getAll(),
+      invAudits = db.inventoryAuditDao().getAllAudits(),
+      invAuditItems = db.inventoryAuditDao().getAllAuditItems(),
+      workShifts = db.workShiftDao().observeAll().first(),
+    )
+  }
+
+  private fun buildCoreDataObject(
+    snapshot: BackupSnapshot,
+    productPathOverrides: Map<Long, String> = emptyMap(),
+    qrPathOverrides: Map<Long, String> = emptyMap(),
+  ): JSONObject = JSONObject().apply {
+    put("businessConfig", configToJson(snapshot.config))
+    put("users", JSONArray().apply { snapshot.users.forEach { put(userToJson(it)) } })
+    put("products", JSONArray().apply {
+      snapshot.products.forEach { p ->
+        val relPath = productPathOverrides[p.id]
+        put(productToJson(if (relPath != null) p.copy(imagePath = relPath) else p))
+      }
+    })
+    put("inventoryMovements", JSONArray().apply { snapshot.movements.forEach { put(movementToJson(it)) } })
+    put("sales", JSONArray().apply { snapshot.sales.forEach { put(saleToJson(it)) } })
+    put("saleItems", JSONArray().apply { snapshot.saleItems.forEach { put(saleItemToJson(it)) } })
+    put("purchases", JSONArray().apply { snapshot.purchases.forEach { put(purchaseToJson(it)) } })
+    put("purchaseItems", JSONArray().apply { snapshot.purchaseItems.forEach { put(purchaseItemToJson(it)) } })
+    put("expenses", JSONArray().apply { snapshot.expenses.forEach { put(expenseToJson(it)) } })
+    put("cashMovements", JSONArray().apply { snapshot.cashMovements.forEach { put(cashToJson(it)) } })
+    put("paymentAccounts", JSONArray().apply {
+      snapshot.paymentAccounts.forEach { a ->
+        val relQr = qrPathOverrides[a.id]
+        put(accountToJson(if (relQr != null) a.copy(qrImagePath = relQr) else a))
+      }
+    })
+    put("cashDenominations", JSONArray().apply { snapshot.denominations.forEach { put(denominationToJson(it)) } })
+    put("cashAudits", JSONArray().apply { snapshot.cashAudits.forEach { put(cashAuditToJson(it)) } })
+    put("inventoryAudits", JSONArray().apply { snapshot.invAudits.forEach { put(invAuditToJson(it)) } })
+    put("inventoryAuditItems", JSONArray().apply { snapshot.invAuditItems.forEach { put(invAuditItemToJson(it)) } })
+    put("workShifts", JSONArray().apply { snapshot.workShifts.forEach { put(workShiftToJson(it)) } })
   }
 
   suspend fun createBackupJson(): String = withContext(Dispatchers.IO) {
-    val config = db.businessConfigDao().getConfig()
-      ?: throw BackupException("No hay configuración de negocio para respaldar.")
-    val users = db.userAccountDao().getAllUsers()
-    val products = db.productDao().getAllProducts()
-    val movements = db.inventoryMovementDao().getAll()
-    val sales = db.saleDao().getAllSales()
-    val saleItems = db.saleDao().getAllSaleItems()
-    val purchases = db.purchaseDao().getAllPurchases()
-    val purchaseItems = db.purchaseDao().getAllPurchaseItems()
-    val expenses = db.expenseDao().getAll()
-    val cashMovements = db.cashMovementDao().getAll()
-    val paymentAccounts = db.paymentAccountDao().getAll()
-    val denominations = db.cashDenominationDao().getAll()
-    val cashAudits = db.cashAuditDao().getAll()
-    val invAudits = db.inventoryAuditDao().getAllAudits()
-    val invAuditItems = db.inventoryAuditDao().getAllAuditItems()
-    val workShifts = db.workShiftDao().observeAll().first()
+    val snapshot = collectSnapshot()
 
     val productImagesB64 = JSONObject()
     val qrImagesB64 = JSONObject()
     if (imageStore != null) {
-      products.forEach { p ->
+      snapshot.products.forEach { p ->
         val b64 = imageStore.encodeFileToBase64(p.imagePath)
         if (b64 != null) productImagesB64.put(p.id.toString(), b64)
       }
-      paymentAccounts.forEach { a ->
+      snapshot.paymentAccounts.forEach { a ->
         val b64 = imageStore.encodeFileToBase64(a.qrImagePath)
         if (b64 != null) qrImagesB64.put(a.id.toString(), b64)
       }
     }
 
-    val dataObj = JSONObject().apply {
-      put("businessConfig", configToJson(config))
-      put("users", JSONArray().apply { users.forEach { put(userToJson(it)) } })
-      put("products", JSONArray().apply { products.forEach { put(productToJson(it)) } })
-      put("inventoryMovements", JSONArray().apply { movements.forEach { put(movementToJson(it)) } })
-      put("sales", JSONArray().apply { sales.forEach { put(saleToJson(it)) } })
-      put("saleItems", JSONArray().apply { saleItems.forEach { put(saleItemToJson(it)) } })
-      put("purchases", JSONArray().apply { purchases.forEach { put(purchaseToJson(it)) } })
-      put("purchaseItems", JSONArray().apply { purchaseItems.forEach { put(purchaseItemToJson(it)) } })
-      put("expenses", JSONArray().apply { expenses.forEach { put(expenseToJson(it)) } })
-      put("cashMovements", JSONArray().apply { cashMovements.forEach { put(cashToJson(it)) } })
-      put("paymentAccounts", JSONArray().apply { paymentAccounts.forEach { put(accountToJson(it)) } })
-      put("cashDenominations", JSONArray().apply { denominations.forEach { put(denominationToJson(it)) } })
-      put("cashAudits", JSONArray().apply { cashAudits.forEach { put(cashAuditToJson(it)) } })
-      put("inventoryAudits", JSONArray().apply { invAudits.forEach { put(invAuditToJson(it)) } })
-      put("inventoryAuditItems", JSONArray().apply { invAuditItems.forEach { put(invAuditItemToJson(it)) } })
-      put("workShifts", JSONArray().apply { workShifts.forEach { put(workShiftToJson(it)) } })
+    val dataObj = buildCoreDataObject(snapshot).apply {
       // La información de licencias se mantiene fuera de los respaldos comerciales.
       put("productImagesBase64", productImagesB64)
       put("qrImagesBase64", qrImagesB64)
@@ -122,6 +181,289 @@ class BackupManager(
       put("dataPayload", canonicalDataString)
     }
     root.toString(2)
+  }
+
+  /**
+   * Genera un respaldo ZIP compacto:
+   * - backup_data.json (sin Base64 inflado)
+   * - nexo_contable.db (archivo SQLite consolidado mediante WAL checkpoint)
+   * - images/ (fotos de productos) y qr/ (imágenes QR Transfermóvil byte a byte)
+   * - checksum.sha256 (manifiesto SHA-256 por archivo + hash global)
+   */
+  suspend fun createBackupZip(outputStream: OutputStream) = withContext(Dispatchers.IO) {
+    val snapshot = collectSnapshot()
+    val entryHashes = linkedMapOf<String, String>()
+
+    val productPathOverrides = mutableMapOf<Long, String>()
+    val qrPathOverrides = mutableMapOf<Long, String>()
+    val productBytesByEntry = linkedMapOf<String, ByteArray>()
+    val qrBytesByEntry = linkedMapOf<String, ByteArray>()
+
+    if (imageStore != null) {
+      snapshot.products.forEach { p ->
+        val bytes = imageStore.readFileBytes(p.imagePath)
+        if (bytes != null && bytes.isNotEmpty()) {
+          val entryName = "images/prod_${p.id}.jpg"
+          productPathOverrides[p.id] = entryName
+          productBytesByEntry[entryName] = bytes
+        }
+      }
+      snapshot.paymentAccounts.forEach { a ->
+        val bytes = imageStore.readFileBytes(a.qrImagePath)
+        if (bytes != null && bytes.isNotEmpty()) {
+          val entryName = "qr/qr_${a.id}.img"
+          qrPathOverrides[a.id] = entryName
+          qrBytesByEntry[entryName] = bytes
+        }
+      }
+    }
+
+    val dataObj = buildCoreDataObject(snapshot, productPathOverrides, qrPathOverrides).apply {
+      put("productImageEntries", JSONObject().apply {
+        productPathOverrides.forEach { (id, path) -> put(id.toString(), path) }
+      })
+      put("qrImageEntries", JSONObject().apply {
+        qrPathOverrides.forEach { (id, path) -> put(id.toString(), path) }
+      })
+    }
+    val canonicalDataString = dataObj.toString()
+    val dataChecksum = sha256Hex(canonicalDataString)
+    val rootJson = JSONObject().apply {
+      put("app", APP_SIGNATURE)
+      put("formatVersion", FORMAT_VERSION)
+      put("exportedAt", System.currentTimeMillis())
+      put("checksumSha256", dataChecksum)
+      put("dataPayload", canonicalDataString)
+    }.toString(2).toByteArray(StandardCharsets.UTF_8)
+
+    runCatching {
+      db.openHelper.writableDatabase.query("PRAGMA wal_checkpoint(FULL)").close()
+    }
+    val dbFile = context?.getDatabasePath(NexoDatabase.DB_NAME)
+
+    ZipOutputStream(BufferedOutputStream(outputStream)).use { zos ->
+      zos.putNextEntry(ZipEntry(ZIP_ENTRY_JSON))
+      zos.write(rootJson)
+      zos.closeEntry()
+      entryHashes[ZIP_ENTRY_JSON] = sha256Hex(rootJson)
+
+      if (dbFile != null && dbFile.exists() && dbFile.isFile) {
+        val dbBytes = dbFile.readBytes()
+        zos.putNextEntry(ZipEntry(ZIP_ENTRY_DB))
+        zos.write(dbBytes)
+        zos.closeEntry()
+        entryHashes[ZIP_ENTRY_DB] = sha256Hex(dbBytes)
+      }
+
+      productBytesByEntry.forEach { (entryName, bytes) ->
+        zos.putNextEntry(ZipEntry(entryName))
+        zos.write(bytes)
+        zos.closeEntry()
+        entryHashes[entryName] = sha256Hex(bytes)
+      }
+
+      qrBytesByEntry.forEach { (entryName, bytes) ->
+        zos.putNextEntry(ZipEntry(entryName))
+        zos.write(bytes)
+        zos.closeEntry()
+        entryHashes[entryName] = sha256Hex(bytes)
+      }
+
+      val globalSha256 = computeGlobalManifestHash(entryHashes)
+      val checksumManifest = JSONObject().apply {
+        put("app", APP_SIGNATURE)
+        put("formatVersion", FORMAT_VERSION)
+        put("globalSha256", globalSha256)
+        put("entries", JSONObject().apply {
+          entryHashes.forEach { (k, v) -> put(k, v) }
+        })
+      }.toString(2).toByteArray(StandardCharsets.UTF_8)
+
+      zos.putNextEntry(ZipEntry(ZIP_ENTRY_CHECKSUM))
+      zos.write(checksumManifest)
+      zos.closeEntry()
+    }
+  }
+
+  private fun isSafeZipEntryName(name: String): Boolean {
+    if (name.isBlank()) return false
+    if (name.startsWith("/") || name.startsWith("\\")) return false
+    if (name.contains("..")) return false
+    if (name.contains("\\")) return false
+    return true
+  }
+
+  private fun computeGlobalManifestHash(entries: Map<String, String>): String {
+    val canonical = entries.toSortedMap().entries.joinToString("\n") { (k, v) -> "$k:$v" }
+    return sha256Hex(canonical)
+  }
+
+  /**
+   * Validates a ZIP backup file: verifies Zip-Slip safety, SHA-256 of every entry and global manifest,
+   * and parses backup_data.json WITHOUT touching the live database or local images.
+   */
+  suspend fun validateBackupZip(zipFile: File): Result<BackupPreview> = withContext(Dispatchers.IO) {
+    runCatching {
+      if (!zipFile.exists() || !zipFile.isFile) {
+        throw BackupException("No se encontró el archivo ZIP seleccionado.")
+      }
+
+      val actualHashes = mutableMapOf<String, String>()
+      var backupJsonBytes: ByteArray? = null
+      var checksumBytes: ByteArray? = null
+
+      ZipInputStream(BufferedInputStream(FileInputStream(zipFile))).use { zis ->
+        var entry = zis.nextEntry
+        while (entry != null) {
+          val entryName = entry.name
+          if (!isSafeZipEntryName(entryName)) {
+            throw BackupException("Archivo ZIP rechazado por ruta insegura: $entryName")
+          }
+          if (!entry.isDirectory) {
+            val digest = MessageDigest.getInstance("SHA-256")
+            val capture = if (entryName == ZIP_ENTRY_JSON || entryName == ZIP_ENTRY_CHECKSUM) {
+              ByteArrayOutputStream()
+            } else {
+              null
+            }
+            val buffer = ByteArray(16 * 1024)
+            var read = zis.read(buffer)
+            while (read >= 0) {
+              if (read > 0) {
+                digest.update(buffer, 0, read)
+                capture?.write(buffer, 0, read)
+              }
+              read = zis.read(buffer)
+            }
+            val hex = digest.digest().joinToString("") { "%02x".format(it) }
+            if (entryName == ZIP_ENTRY_JSON) {
+              backupJsonBytes = capture?.toByteArray()
+              actualHashes[entryName] = hex
+            } else if (entryName == ZIP_ENTRY_CHECKSUM) {
+              checksumBytes = capture?.toByteArray()
+            } else {
+              actualHashes[entryName] = hex
+            }
+          }
+          zis.closeEntry()
+          entry = zis.nextEntry
+        }
+      }
+
+      val jsonRawBytes = backupJsonBytes
+        ?: throw BackupException("El ZIP no contiene el archivo $ZIP_ENTRY_JSON.")
+      val manifestRawBytes = checksumBytes
+        ?: throw BackupException("El ZIP no contiene el archivo de integridad $ZIP_ENTRY_CHECKSUM.")
+
+      val manifestJson = runCatching {
+        JSONObject(String(manifestRawBytes, StandardCharsets.UTF_8))
+      }.getOrElse {
+        throw BackupException("El manifiesto $ZIP_ENTRY_CHECKSUM está dañado.")
+      }
+      if (manifestJson.optString("app") != APP_SIGNATURE) {
+        throw BackupException("El archivo ZIP no pertenece a Nexo Contable.")
+      }
+      val entriesObj = manifestJson.optJSONObject("entries")
+        ?: throw BackupException("Manifiesto de integridad incompleto.")
+      val expectedEntries = mutableMapOf<String, String>()
+      val keys = entriesObj.keys()
+      while (keys.hasNext()) {
+        val k = keys.next()
+        expectedEntries[k] = entriesObj.getString(k)
+      }
+      if (expectedEntries.isEmpty() || !expectedEntries.containsKey(ZIP_ENTRY_JSON)) {
+        throw BackupException("Falta la huella SHA-256 de los datos principales.")
+      }
+      val expectedGlobal = manifestJson.optString("globalSha256", "")
+      if (!expectedGlobal.equals(computeGlobalManifestHash(expectedEntries), ignoreCase = true)) {
+        throw BackupException("Error de integridad global en $ZIP_ENTRY_CHECKSUM. Tus datos permanecen intactos.")
+      }
+      for ((name, expectedHex) in expectedEntries) {
+        val actualHex = actualHashes[name]
+          ?: throw BackupException("Falta el archivo requerido '$name' dentro del ZIP.")
+        if (!expectedHex.equals(actualHex, ignoreCase = true)) {
+          throw BackupException("El archivo '$name' fue alterado o está corrupto (SHA-256 no coincide). Tus datos permanecen intactos.")
+        }
+      }
+
+      val rawJson = String(jsonRawBytes, StandardCharsets.UTF_8)
+      val jsonPreview = validateBackup(rawJson).getOrThrow()
+      jsonPreview.copy(
+        rawJson = "",
+        cachedZipFilePath = zipFile.absolutePath,
+        isZip = true,
+      )
+    }
+  }
+
+  suspend fun restoreVerifiedZip(preview: BackupPreview): Result<String> = withContext(Dispatchers.IO) {
+    runCatching {
+      val path = preview.cachedZipFilePath
+        ?: throw BackupException("No se encontró el archivo ZIP temporal para restaurar.")
+      val zipFile = File(path)
+      validateBackupZip(zipFile).getOrThrow()
+
+      var rawJson = ""
+      val binaryEntries = mutableMapOf<String, ByteArray>()
+
+      ZipInputStream(BufferedInputStream(FileInputStream(zipFile))).use { zis ->
+        var entry = zis.nextEntry
+        while (entry != null) {
+          val entryName = entry.name
+          if (!isSafeZipEntryName(entryName)) {
+            throw BackupException("Ruta inválida en ZIP: $entryName")
+          }
+          if (!entry.isDirectory) {
+            val bytes = zis.readBytes()
+            when {
+              entryName == ZIP_ENTRY_JSON -> rawJson = String(bytes, StandardCharsets.UTF_8)
+              entryName.startsWith("images/") || entryName.startsWith("qr/") -> {
+                binaryEntries[entryName] = bytes
+              }
+            }
+          }
+          zis.closeEntry()
+          entry = zis.nextEntry
+        }
+      }
+
+      val root = JSONObject(rawJson)
+      val data = JSONObject(root.getString("dataPayload"))
+      val baseParsed = parseDataObject(data, restoreImages = false)
+
+      val prodMap = data.optJSONObject("productImageEntries")
+      val qrMap = data.optJSONObject("qrImageEntries")
+
+      val restoredProducts = baseParsed.products.map { p ->
+        val entryName = prodMap?.optString(p.id.toString(), "")?.takeIf { it.isNotBlank() }
+          ?: p.imagePath?.takeIf { it.startsWith("images/") }
+        val bytes = entryName?.let { binaryEntries[it] }
+        val savedPath = if (bytes != null && imageStore != null) {
+          imageStore.saveProductImageBytes(bytes)
+        } else {
+          p.imagePath?.takeIf { !it.startsWith("images/") }
+        }
+        p.copy(imagePath = savedPath)
+      }
+
+      val restoredAccounts = baseParsed.paymentAccounts.map { a ->
+        val entryName = qrMap?.optString(a.id.toString(), "")?.takeIf { it.isNotBlank() }
+          ?: a.qrImagePath?.takeIf { it.startsWith("qr/") }
+        val bytes = entryName?.let { binaryEntries[it] }
+        val savedQr = if (bytes != null && imageStore != null) {
+          imageStore.saveQrImageBytes(bytes)
+        } else {
+          a.qrImagePath?.takeIf { !it.startsWith("qr/") }
+        }
+        a.copy(qrImagePath = savedQr)
+      }
+
+      val finalParsed = baseParsed.copy(
+        products = restoredProducts,
+        paymentAccounts = restoredAccounts,
+      )
+      applyRestoredData(finalParsed)
+    }
   }
 
   /**
@@ -189,65 +531,68 @@ class BackupManager(
       val root = JSONObject(preview.rawJson)
       val data = JSONObject(root.getString("dataPayload"))
       val parsed = parseDataObject(data, restoreImages = true)
-
-      val currentConfig = db.businessConfigDao().getConfig()
-      val now = System.currentTimeMillis()
-      val finalConfig = if (currentConfig != null) {
-        val currentExp = currentConfig.licenseEffectiveExpiresAt ?: 0L
-        val backupExp = parsed.config.licenseEffectiveExpiresAt ?: 0L
-        val sameDevice = parsed.config.installationId.equals(currentConfig.installationId, ignoreCase = true)
-        val keepCurrentLicense = currentConfig.activeLicenseToken != null &&
-          (!sameDevice || parsed.config.activeLicenseToken == null || currentExp >= backupExp)
-        parsed.config.copy(
-          installationId = currentConfig.installationId,
-          trialStartedAt = minOf(currentConfig.trialStartedAt, parsed.config.trialStartedAt),
-          activeLicenseToken = if (keepCurrentLicense) currentConfig.activeLicenseToken else parsed.config.activeLicenseToken,
-          licenseActivatedAt = if (keepCurrentLicense) currentConfig.licenseActivatedAt else parsed.config.licenseActivatedAt,
-          licenseEffectiveExpiresAt = if (keepCurrentLicense) currentConfig.licenseEffectiveExpiresAt else parsed.config.licenseEffectiveExpiresAt,
-          maxSeenTimestampMs = maxOf(currentConfig.maxSeenTimestampMs, parsed.config.maxSeenTimestampMs, now),
-        )
-      } else {
-        parsed.config.copy(maxSeenTimestampMs = maxOf(parsed.config.maxSeenTimestampMs, now))
-      }
-
-      db.withTransaction {
-        db.saleDao().deleteAllItems()
-        db.saleDao().deleteAllSales()
-        db.purchaseDao().deleteAllItems()
-        db.purchaseDao().deleteAllPurchases()
-        db.inventoryAuditDao().deleteAllItems()
-        db.inventoryAuditDao().deleteAllAudits()
-        db.cashAuditDao().deleteAll()
-        db.cashDenominationDao().deleteAll()
-        db.paymentAccountDao().deleteAll()
-        db.inventoryMovementDao().deleteAll()
-        db.expenseDao().deleteAll()
-        db.cashMovementDao().deleteAll()
-        db.productDao().deleteAll()
-        db.userAccountDao().deleteAll()
-        db.businessConfigDao().deleteAll()
-        db.workShiftDao().deleteAll()
-
-        db.businessConfigDao().upsertConfig(finalConfig)
-        db.userAccountDao().insertAll(parsed.users)
-        db.productDao().insertAll(parsed.products)
-        db.inventoryMovementDao().insertAll(parsed.movements)
-        db.saleDao().insertAllSales(parsed.sales)
-        db.saleDao().insertAllSaleItems(parsed.saleItems)
-        db.purchaseDao().insertAllPurchases(parsed.purchases)
-        db.purchaseDao().insertAllPurchaseItems(parsed.purchaseItems)
-        db.expenseDao().insertAll(parsed.expenses)
-        db.cashMovementDao().insertAll(parsed.cashMovements)
-        db.paymentAccountDao().insertAll(parsed.paymentAccounts)
-        db.cashDenominationDao().insertAll(parsed.cashDenominations)
-        db.cashAuditDao().insertAll(parsed.cashAudits)
-        db.inventoryAuditDao().insertAllAudits(parsed.inventoryAudits)
-        db.inventoryAuditDao().insertAllAuditItems(parsed.inventoryAuditItems)
-        db.workShiftDao().insertAll(parsed.workShifts)
-      }
-
-      parsed.users.first().username
+      applyRestoredData(parsed)
     }
+  }
+
+  private suspend fun applyRestoredData(parsed: ParsedBackupData): String {
+    val currentConfig = db.businessConfigDao().getConfig()
+    val now = System.currentTimeMillis()
+    val finalConfig = if (currentConfig != null) {
+      val currentExp = currentConfig.licenseEffectiveExpiresAt ?: 0L
+      val backupExp = parsed.config.licenseEffectiveExpiresAt ?: 0L
+      val sameDevice = parsed.config.installationId.equals(currentConfig.installationId, ignoreCase = true)
+      val keepCurrentLicense = currentConfig.activeLicenseToken != null &&
+        (!sameDevice || parsed.config.activeLicenseToken == null || currentExp >= backupExp)
+      parsed.config.copy(
+        installationId = currentConfig.installationId,
+        trialStartedAt = minOf(currentConfig.trialStartedAt, parsed.config.trialStartedAt),
+        activeLicenseToken = if (keepCurrentLicense) currentConfig.activeLicenseToken else parsed.config.activeLicenseToken,
+        licenseActivatedAt = if (keepCurrentLicense) currentConfig.licenseActivatedAt else parsed.config.licenseActivatedAt,
+        licenseEffectiveExpiresAt = if (keepCurrentLicense) currentConfig.licenseEffectiveExpiresAt else parsed.config.licenseEffectiveExpiresAt,
+        maxSeenTimestampMs = maxOf(currentConfig.maxSeenTimestampMs, parsed.config.maxSeenTimestampMs, now),
+      )
+    } else {
+      parsed.config.copy(maxSeenTimestampMs = maxOf(parsed.config.maxSeenTimestampMs, now))
+    }
+
+    db.withTransaction {
+      db.saleDao().deleteAllItems()
+      db.saleDao().deleteAllSales()
+      db.purchaseDao().deleteAllItems()
+      db.purchaseDao().deleteAllPurchases()
+      db.inventoryAuditDao().deleteAllItems()
+      db.inventoryAuditDao().deleteAllAudits()
+      db.cashAuditDao().deleteAll()
+      db.cashDenominationDao().deleteAll()
+      db.paymentAccountDao().deleteAll()
+      db.inventoryMovementDao().deleteAll()
+      db.expenseDao().deleteAll()
+      db.cashMovementDao().deleteAll()
+      db.productDao().deleteAll()
+      db.userAccountDao().deleteAll()
+      db.businessConfigDao().deleteAll()
+      db.workShiftDao().deleteAll()
+
+      db.businessConfigDao().upsertConfig(finalConfig)
+      db.userAccountDao().insertAll(parsed.users)
+      db.productDao().insertAll(parsed.products)
+      db.inventoryMovementDao().insertAll(parsed.movements)
+      db.saleDao().insertAllSales(parsed.sales)
+      db.saleDao().insertAllSaleItems(parsed.saleItems)
+      db.purchaseDao().insertAllPurchases(parsed.purchases)
+      db.purchaseDao().insertAllPurchaseItems(parsed.purchaseItems)
+      db.expenseDao().insertAll(parsed.expenses)
+      db.cashMovementDao().insertAll(parsed.cashMovements)
+      db.paymentAccountDao().insertAll(parsed.paymentAccounts)
+      db.cashDenominationDao().insertAll(parsed.cashDenominations)
+      db.cashAuditDao().insertAll(parsed.cashAudits)
+      db.inventoryAuditDao().insertAllAudits(parsed.inventoryAudits)
+      db.inventoryAuditDao().insertAllAuditItems(parsed.inventoryAuditItems)
+      db.workShiftDao().insertAll(parsed.workShifts)
+    }
+
+    return parsed.users.first().username
   }
 
   private data class ParsedBackupData(
@@ -379,6 +724,9 @@ class BackupManager(
         performedBy = o.getString("performedBy"),
         timestamp = o.getLong("timestamp"),
         shiftId = if (o.isNull("shiftId")) null else o.optLong("shiftId"),
+        returnedCents = o.optLong("returnedCents", 0L),
+        returnedCostCents = o.optLong("returnedCostCents", 0L),
+        returnNotes = o.optString("returnNotes", ""),
       )
     }
 
@@ -396,6 +744,7 @@ class BackupManager(
         unitCostCents = o.getLong("unitCostCents"),
         lineTotalCents = o.getLong("lineTotalCents"),
         lineCostCents = o.getLong("lineCostCents"),
+        returnedQuantity = o.optDouble("returnedQuantity", 0.0),
       )
     }
 
@@ -621,8 +970,11 @@ class BackupManager(
     )
   }
 
-  private fun sha256Hex(input: String): String {
-    val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(StandardCharsets.UTF_8))
+  private fun sha256Hex(input: String): String =
+    sha256Hex(input.toByteArray(StandardCharsets.UTF_8))
+
+  private fun sha256Hex(bytes: ByteArray): String {
+    val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
     return digest.joinToString("") { "%02x".format(it) }
   }
 
@@ -710,6 +1062,9 @@ class BackupManager(
     put("performedBy", s.performedBy)
     put("timestamp", s.timestamp)
     put("shiftId", s.shiftId ?: JSONObject.NULL)
+    put("returnedCents", s.returnedCents)
+    put("returnedCostCents", s.returnedCostCents)
+    put("returnNotes", s.returnNotes)
   }
 
   private fun saleItemToJson(i: SaleItemEntity) = JSONObject().apply {
@@ -723,6 +1078,7 @@ class BackupManager(
     put("unitCostCents", i.unitCostCents)
     put("lineTotalCents", i.lineTotalCents)
     put("lineCostCents", i.lineCostCents)
+    put("returnedQuantity", i.returnedQuantity)
   }
 
   private fun purchaseToJson(p: PurchaseEntity) = JSONObject().apply {

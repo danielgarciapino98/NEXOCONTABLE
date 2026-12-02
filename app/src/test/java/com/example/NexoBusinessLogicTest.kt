@@ -11,13 +11,17 @@ import android.util.Base64
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.core.DEFAULT_CUP_DENOMINATIONS
+import com.example.core.EmbeddedLicenseCodes
 import com.example.core.Formatters
 import com.example.core.LicenseContract
 import com.example.core.LicenseStatus
 import com.example.core.LicenseValidationResult
 import com.example.core.LicenseVerifier
 import com.example.core.LocalImageStore
+import com.example.core.ProductMetadataCodec
+import com.example.core.TicketPrinter
 import com.example.data.backup.BackupManager
+import com.example.data.local.CashMovementType
 import com.example.data.local.ExpenseCategory
 import com.example.data.local.MovementType
 import com.example.data.local.NexoDatabase
@@ -25,9 +29,11 @@ import com.example.data.local.PaymentMethod
 import com.example.data.local.SessionPreferences
 import com.example.data.pdf.PdfGenerator
 import com.example.data.pdf.ReportType
+import com.example.ui.NexoViewModel
 import com.example.data.repository.NexoRepository
 import com.example.data.repository.PurchaseCartLine
 import com.example.data.repository.SaleCartLine
+import com.example.data.repository.SaleReturnLine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
@@ -1262,5 +1268,544 @@ class NexoBusinessLogicTest {
     assertTrue(repository.reopenLastShift(shift1Id, "admin").isFailure)
     assertTrue(repository.reopenLastShift(shift2Id, "admin").isSuccess)
   }
+
+  @Test
+  fun `7-day trial and 12 sequential calendar-month codes yield exact 1-year date preserving anchor day`() {
+    assertEquals(7L, LicenseContract.TRIAL_DURATION_DAYS)
+    assertEquals(300, EmbeddedLicenseCodes.count())
+    assertFalse(EmbeddedLicenseCodes.matches(1, "INVALID-CODE-XYZ"))
+
+    val cal = java.util.Calendar.getInstance()
+    cal.set(2026, java.util.Calendar.JANUARY, 31, 9, 30, 0)
+    cal.set(java.util.Calendar.MILLISECOND, 0)
+    var current = cal.timeInMillis
+    val anchorDay = 31
+
+    // Month 1 (Jan 31 -> Feb 28 in non-leap 2026)
+    current = Formatters.addCalendarMonthsWithAnchor(current, 1, anchorDay)
+    val febCal = java.util.Calendar.getInstance().apply { timeInMillis = current }
+    assertEquals(java.util.Calendar.FEBRUARY, febCal.get(java.util.Calendar.MONTH))
+    assertEquals(28, febCal.get(java.util.Calendar.DAY_OF_MONTH))
+
+    // Month 2 (Feb 28 -> Mar 31 restoring anchor day 31!)
+    current = Formatters.addCalendarMonthsWithAnchor(current, 1, anchorDay)
+    val marCal = java.util.Calendar.getInstance().apply { timeInMillis = current }
+    assertEquals(java.util.Calendar.MARCH, marCal.get(java.util.Calendar.MONTH))
+    assertEquals(31, marCal.get(java.util.Calendar.DAY_OF_MONTH))
+
+    // Remaining 10 codes -> total 12 codes = Jan 31, 2027 (1 exact calendar year)
+    repeat(10) {
+      current = Formatters.addCalendarMonthsWithAnchor(current, 1, anchorDay)
+    }
+    val endCal = java.util.Calendar.getInstance().apply { timeInMillis = current }
+    assertEquals(2027, endCal.get(java.util.Calendar.YEAR))
+    assertEquals(java.util.Calendar.JANUARY, endCal.get(java.util.Calendar.MONTH))
+    assertEquals(31, endCal.get(java.util.Calendar.DAY_OF_MONTH))
+  }
+
+  @Test
+  fun `ZIP backup exports images and SHA-256 manifest without Base64 bloat, detects tampering, and keeps JSON compatibility`() = runBlocking {
+    val zipMgr = BackupManager(db, imageStore, context)
+    repository.setupBusinessAndAdmin("Comercial ZIP", "Luis", "admin", "1234", "CUP", "CUP ", 5_000L).getOrThrow()
+
+    val imgBytes = createSampleJpgFile("zip_prod.jpg").readBytes()
+    val savedImgPath = imageStore.saveProductImageBytes(imgBytes)!!
+    val savedQrPath = imageStore.saveQrImageBytes(imgBytes)!!
+
+    val prod = repository.saveProduct(
+      existingId = null,
+      code = "ZIP-01",
+      name = "Café Molido",
+      description = "",
+      category = "Alimentos",
+      costPriceCents = 1_500L,
+      salePriceCents = 2_500L,
+      initialStock = 12.0,
+      minStock = 3.0,
+      imagePath = savedImgPath,
+      performedBy = "admin",
+    ).getOrThrow()
+    repository.savePaymentAccount(
+      existingId = null,
+      holderName = "Luis",
+      bankName = "BPA",
+      accountOrCardNumber = "9205000011112222",
+      phoneNumber = "55551234",
+      currencyCode = "CUP",
+      qrImagePath = savedQrPath,
+      supportsTransfer = true,
+      supportsTransfermovil = true,
+    ).getOrThrow()
+
+    val zipFile = File(context.cacheDir, "nexo_test_backup.zip")
+    FileOutputStream(zipFile).use { fos -> zipMgr.createBackupZip(fos) }
+    assertTrue(zipFile.exists() && zipFile.length() > 0L)
+
+    // Verify ZIP entries
+    val entryNames = mutableSetOf<String>()
+    var backupJsonInsideZip = ""
+    java.util.zip.ZipInputStream(zipFile.inputStream().buffered()).use { zis ->
+      var entry = zis.nextEntry
+      while (entry != null) {
+        entryNames += entry.name
+        if (entry.name == BackupManager.ZIP_ENTRY_JSON) {
+          backupJsonInsideZip = zis.readBytes().toString(StandardCharsets.UTF_8)
+        }
+        zis.closeEntry()
+        entry = zis.nextEntry
+      }
+    }
+    assertTrue(BackupManager.ZIP_ENTRY_JSON in entryNames)
+    assertTrue(BackupManager.ZIP_ENTRY_CHECKSUM in entryNames)
+    assertTrue(entryNames.any { it.startsWith("images/") })
+    assertTrue(entryNames.any { it.startsWith("qr/") })
+    assertFalse(backupJsonInsideZip.contains("productImagesBase64"))
+
+    val validPreview = zipMgr.validateBackupZip(zipFile).getOrThrow()
+    assertTrue(validPreview.isZip)
+    assertEquals(1, validPreview.productsCount)
+
+    // Tamper with backup_data.json inside a copied ZIP -> must fail SHA-256 verification
+    val tamperedZip = File(context.cacheDir, "nexo_test_tampered.zip")
+    java.util.zip.ZipOutputStream(FileOutputStream(tamperedZip).buffered()).use { zos ->
+      java.util.zip.ZipInputStream(zipFile.inputStream().buffered()).use { zis ->
+        var entry = zis.nextEntry
+        while (entry != null) {
+          val bytes = zis.readBytes()
+          zos.putNextEntry(java.util.zip.ZipEntry(entry.name))
+          if (entry.name == BackupManager.ZIP_ENTRY_JSON) {
+            zos.write((String(bytes, StandardCharsets.UTF_8) + " ").toByteArray(StandardCharsets.UTF_8))
+          } else {
+            zos.write(bytes)
+          }
+          zos.closeEntry()
+          zis.closeEntry()
+          entry = zis.nextEntry
+        }
+      }
+    }
+    assertTrue(zipMgr.validateBackupZip(tamperedZip).isFailure)
+
+    // Modify live product then restore ZIP
+    repository.saveProduct(
+      existingId = prod.id,
+      code = "ZIP-01",
+      name = "Nombre Temporal",
+      description = "",
+      category = "Alimentos",
+      costPriceCents = 1_500L,
+      salePriceCents = 2_500L,
+      initialStock = 1.0,
+      minStock = 3.0,
+      imagePath = "",
+      performedBy = "admin",
+    ).getOrThrow()
+
+    zipMgr.restoreVerifiedZip(validPreview).getOrThrow()
+    val restoredProd = db.productDao().getById(prod.id)!!
+    assertEquals("Café Molido", restoredProd.name)
+    assertTrue(File(restoredProd.imagePath).exists())
+
+    // Legacy JSON backup still validates & works
+    val legacyJson = zipMgr.createBackupJson()
+    val legacyPreview = zipMgr.validateBackup(legacyJson).getOrThrow()
+    assertFalse(legacyPreview.isZip)
+    assertEquals(1, legacyPreview.productsCount)
+  }
+
+  @Test
+  fun `ViewModel manages up to 8 simultaneous sale carts without mixing items`() = runBlocking {
+    repository.setupBusinessAndAdmin("Tienda MultiCarrito", "Ana", "admin", "1234", "CUP", "CUP ", 0L).getOrThrow()
+    val p1 = repository.saveProduct(null, "MC-1", "Agua", "", "Bebidas", 100L, 200L, 20.0, 2.0, performedBy = "admin").getOrThrow()
+    val p2 = repository.saveProduct(null, "MC-2", "Pan", "", "Alimentos", 150L, 300L, 20.0, 2.0, performedBy = "admin").getOrThrow()
+
+    val vm = NexoViewModel(repository, backupManager, pdfGenerator, imageStore)
+    assertEquals(1, vm.saleCartTabs.value.size)
+
+    // Add item to Cart 1
+    assertTrue(vm.addToSaleCart(p1, 2.0))
+    assertEquals(1, vm.saleCart.value.size)
+
+    // Create 7 more carts (total 8 max) and confirm 9th is blocked
+    repeat(8) { vm.createSaleCart() }
+    assertEquals(8, vm.saleCartTabs.value.size)
+    assertEquals(7, vm.activeSaleCartIndex.value)
+    assertTrue(vm.saleCart.value.isEmpty())
+
+    // Add p2 to Cart 8
+    assertTrue(vm.addToSaleCart(p2, 3.0))
+    assertEquals(1, vm.saleCart.value.size)
+    assertEquals(p2.id, vm.saleCart.value.first().product.id)
+
+    // Switch back to Cart 1 -> still has p1 x2
+    vm.selectSaleCart(0)
+    assertEquals(1, vm.saleCart.value.size)
+    assertEquals(p1.id, vm.saleCart.value.first().product.id)
+    assertEquals(2.0, vm.saleCart.value.first().quantity, 0.001)
+
+    // Close Cart 1 -> Cart 8 remains intact with p2 x3
+    vm.closeSaleCart(0)
+    assertEquals(7, vm.saleCartTabs.value.size)
+    vm.selectSaleCart(vm.saleCartTabs.value.lastIndex)
+    assertEquals(p2.id, vm.saleCart.value.first().product.id)
+  }
+
+  @Test
+  fun `shift ticket and purchase receipt render complete data at 58mm and 80mm without truncating large amounts`() = runBlocking {
+    repository.setupBusinessAndAdmin("Mega Comercial", "Rosa", "admin", "1234", "CUP", "CUP ", 1_000_000_00L).getOrThrow()
+    val shiftId = repository.openShift(1_000_000_00L, "Turno grande", "admin").getOrThrow()
+
+    val lowProd = repository.saveProduct(null, "LOW-1", "Aceite Vegetal", "", "Viveres", 20_000L, 35_000L, 4.0, 5.0, performedBy = "admin").getOrThrow()
+    val purchaseId = repository.confirmPurchase(
+      supplierName = "Distribuidora Nacional",
+      purchaseDate = System.currentTimeMillis(),
+      lines = listOf(PurchaseCartLine(lowProd.id, 1.0, 20_000L)),
+      paymentMethod = PaymentMethod.CASH,
+      notes = "Entrada test",
+      performedBy = "admin",
+    ).getOrThrow() // stock becomes 5.0, lowStock threshold 5.0
+
+    repository.recordInventoryMovement(
+      productId = lowProd.id,
+      type = MovementType.LOSS,
+      quantity = 2.0,
+      reason = "MERMA - Botella rota",
+      performedBy = "admin",
+      unitCostCents = 20_000L,
+      timestamp = System.currentTimeMillis(),
+    ).getOrThrow() // stock becomes 3.0 (<= minStock 5.0)
+
+    repository.confirmSale(
+      lines = listOf(SaleCartLine(lowProd.id, 1.0)),
+      discountCents = 0L,
+      paymentMethod = PaymentMethod.CASH,
+      amountPaidCents = 35_000L,
+      notes = "",
+      performedBy = "admin",
+    ).getOrThrow() // stock becomes 2.0
+
+    repository.closeShift(
+      shiftId = shiftId,
+      countedCashCents = 1_000_150_00L,
+      breakdownJson = "[]",
+      notes = "Cierre completo",
+      username = "admin",
+      stockDifferenceCents = 0L,
+      reportedTransferCents = 0L,
+      stockAdjustments = emptyList(),
+    ).getOrThrow()
+
+    val cfg = repository.getBusinessConfig()!!
+    val closedShift = repository.getShift(shiftId)!!
+    val sales = repository.salesFlow.first()
+    val purchases = repository.purchasesFlow.first()
+    val expenses = repository.expensesFlow.first()
+
+    val ticket58 = TicketPrinter.shiftPreview(
+      shift = closedShift,
+      symbol = cfg.currencySymbol,
+      dateFormat = cfg.dateFormatPattern,
+      paperWidthMm = 58,
+      businessName = cfg.businessName,
+      sales = sales,
+      purchases = purchases,
+      expenses = expenses,
+    )
+    assertTrue(ticket58.contains("1,000,150.00"))
+    assertTrue(ticket58.contains("Bajas / Mermas:"))
+    assertTrue(ticket58.contains("Aceite Vegetal"))
+    assertTrue(ticket58.contains("Stock bajo al cierre"))
+    assertTrue(ticket58.lines().all { it.length <= 32 })
+
+    val ticket80 = TicketPrinter.shiftPreview(
+      shift = closedShift,
+      symbol = cfg.currencySymbol,
+      dateFormat = cfg.dateFormatPattern,
+      paperWidthMm = 80,
+      businessName = cfg.businessName,
+      sales = sales,
+      purchases = purchases,
+      expenses = expenses,
+    )
+    assertTrue(ticket80.contains("1,000,150.00"))
+    assertTrue(ticket80.lines().all { it.length <= 48 })
+
+    val purchase = repository.getPurchaseWithItems(purchaseId)!!
+    val purchaseTicket58 = TicketPrinter.purchasePreview(purchase, cfg, paperWidthMm = 58)
+    assertTrue(purchaseTicket58.contains("ENTRADA DE INVENTARIO"))
+    assertTrue(purchaseTicket58.contains("COSTO TOTAL:"))
+    assertTrue(purchaseTicket58.lines().all { it.length <= 32 })
+
+    val purchasePdf = pdfGenerator.generatePurchaseReceiptPdf(purchase, cfg)
+    assertTrue(purchasePdf.exists() && purchasePdf.readText().startsWith("%PDF-"))
+  }
+
+  @Test
+  fun `confirmPurchase locks closed shifts to Capital+ and splits insufficient open-shift cash or transfer without negative balances`() = runBlocking {
+    repository.setupBusinessAndAdmin("Tienda Capital", "Rosa", "admin", "1234", "CUP", "CUP ", 0L).getOrThrow()
+    val prod = repository.saveProduct(null, "CAP-1", "Arroz", "", "Granos", 5_000L, 10_000L, 10.0, 2.0, performedBy = "admin").getOrThrow()
+
+    // 1. Shift CLOSED -> CASH & TRANSFER must fail; OWNER (Capital+) succeeds without cash movement
+    val closedCash = repository.confirmPurchase(
+      supplierName = "Prov Cerrado",
+      purchaseDate = System.currentTimeMillis(),
+      lines = listOf(PurchaseCartLine(prod.id, 1.0, 5_000L)),
+      paymentMethod = PaymentMethod.CASH,
+      notes = "",
+      performedBy = "admin",
+    )
+    assertTrue(closedCash.isFailure)
+
+    val closedTransfer = repository.confirmPurchase(
+      supplierName = "Prov Cerrado",
+      purchaseDate = System.currentTimeMillis(),
+      lines = listOf(PurchaseCartLine(prod.id, 1.0, 5_000L)),
+      paymentMethod = PaymentMethod.TRANSFER,
+      notes = "",
+      performedBy = "admin",
+    )
+    assertTrue(closedTransfer.isFailure)
+
+    val closedOwnerId = repository.confirmPurchase(
+      supplierName = "Prov Capital",
+      purchaseDate = System.currentTimeMillis(),
+      lines = listOf(PurchaseCartLine(prod.id, 2.0, 5_000L)),
+      paymentMethod = PaymentMethod.OWNER,
+      notes = "Aporte propio",
+      performedBy = "admin",
+    ).getOrThrow()
+    val closedPurchase = repository.getPurchaseWithItems(closedOwnerId)!!.purchase
+    assertEquals(null, closedPurchase.shiftId)
+    assertEquals(PaymentMethod.OWNER.label, closedPurchase.paymentMethod)
+    assertTrue(repository.cashMovementsFlow.first().isEmpty())
+
+    // 2. Shift OPEN with 400.00 cash -> 1,000.00 CASH purchase deducts only 400.00 and sends 600.00 to Capital+
+    val shiftId = repository.openShift(40_000L, "Turno caja corta", "admin").getOrThrow()
+    val splitCashPurchaseId = repository.confirmPurchase(
+      supplierName = "Mayorista A",
+      purchaseDate = System.currentTimeMillis(),
+      lines = listOf(PurchaseCartLine(prod.id, 2.0, 50_000L)), // 100,000 cents = 1,000.00
+      paymentMethod = PaymentMethod.CASH,
+      notes = "",
+      performedBy = "admin",
+    ).getOrThrow()
+
+    val splitCashPurchase = repository.getPurchaseWithItems(splitCashPurchaseId)!!.purchase
+    assertTrue(splitCashPurchase.paymentMethod.contains(PaymentMethod.CASH.label))
+    assertTrue(splitCashPurchase.paymentMethod.contains("Capital+"))
+
+    val cashPayments = repository.cashMovementsFlow.first().filter {
+      it.type == CashMovementType.PURCHASE_PAYMENT && it.referenceId == splitCashPurchaseId
+    }
+    assertEquals(1, cashPayments.size)
+    assertEquals(40_000L, cashPayments.first().amountCents)
+
+    val shiftAfterCash = repository.getShift(shiftId)!!
+    val balancesAfterCash = repository.computeCurrentShiftChannelBalances(
+      activeShift = shiftAfterCash,
+      cashMovements = repository.cashMovementsFlow.first(),
+    )
+    assertEquals(0L, balancesAfterCash.first)
+
+    // 3. Transfer sale of 300.00 -> 1,000.00 TRANSFER purchase deducts 300.00 and puts 700.00 in Capital+
+    repository.confirmSale(
+      lines = listOf(SaleCartLine(prod.id, 3.0)), // 3 * 10,000 = 30,000 cents
+      discountCents = 0L,
+      paymentMethod = PaymentMethod.TRANSFER,
+      amountPaidCents = 30_000L,
+      notes = "",
+      performedBy = "admin",
+    ).getOrThrow()
+
+    val splitTransferPurchaseId = repository.confirmPurchase(
+      supplierName = "Mayorista B",
+      purchaseDate = System.currentTimeMillis(),
+      lines = listOf(PurchaseCartLine(prod.id, 2.0, 50_000L)), // 100,000 cents = 1,000.00
+      paymentMethod = PaymentMethod.TRANSFER,
+      notes = "",
+      performedBy = "admin",
+    ).getOrThrow()
+
+    val splitTransferPurchase = repository.getPurchaseWithItems(splitTransferPurchaseId)!!.purchase
+    assertTrue(splitTransferPurchase.paymentMethod.contains(PaymentMethod.TRANSFER.label))
+    assertTrue(splitTransferPurchase.paymentMethod.contains("Capital+"))
+
+    val transferPayments = repository.cashMovementsFlow.first().filter {
+      it.type == CashMovementType.PURCHASE_PAYMENT && it.referenceId == splitTransferPurchaseId
+    }
+    assertEquals(1, transferPayments.size)
+    assertEquals(30_000L, transferPayments.first().amountCents)
+
+    val balancesAfterTransfer = repository.computeCurrentShiftChannelBalances(
+      activeShift = shiftAfterCash,
+      cashMovements = repository.cashMovementsFlow.first(),
+    )
+    assertEquals(0L, balancesAfterTransfer.first)
+    assertEquals(0L, balancesAfterTransfer.second)
+
+    // Closing shift expects 0 cash (never negative)
+    repository.closeShift(
+      shiftId = shiftId,
+      countedCashCents = 0L,
+      breakdownJson = "[]",
+      notes = "",
+      username = "admin",
+      stockDifferenceCents = 0L,
+      reportedTransferCents = 0L,
+      stockAdjustments = emptyList(),
+    ).getOrThrow()
+    assertEquals(0L, repository.getShift(shiftId)!!.expectedCashCents)
+  }
+
+  @Test
+  fun `finance HID scan is ignored until Nueva entrada dialog is open`() = runBlocking {
+    repository.setupBusinessAndAdmin("Tienda Scan", "Ana", "admin", "1234", "CUP", "CUP ", 0L).getOrThrow()
+    repository.saveProduct(null, "EXIST-1", "Jugo Mango", "", "Bebidas", 100L, 200L, 5.0, 1.0, performedBy = "admin").getOrThrow()
+
+    val vm = NexoViewModel(repository, backupManager, pdfGenerator, imageStore)
+    vm.appState.first { it.products.isNotEmpty() }
+    vm.setCurrentRoute("finance")
+
+    // Before opening "Nueva entrada" -> scan does nothing
+    vm.handleHardwareScan("EXIST-1")
+    assertEquals(null, vm.scannedProductCode.value)
+    vm.handleHardwareScan("UNKNOWN-99")
+    assertEquals(null, vm.scannedProductCode.value)
+
+    // Inside "Nueva entrada" -> captures both known and unknown codes
+    vm.setPurchaseEntryDialogOpen(true)
+    vm.handleHardwareScan("EXIST-1")
+    assertEquals("EXIST-1", vm.scannedProductCode.value)
+    vm.clearScannedProductCode()
+
+    vm.handleHardwareScan("UNKNOWN-99")
+    assertEquals("UNKNOWN-99", vm.scannedProductCode.value)
+  }
+
+  @Test
+  fun `multi-cart tabs reuse lowest free client numbers after deletion and auto-close on sale`() = runBlocking {
+    repository.setupBusinessAndAdmin("Tienda Carritos", "Ana", "admin", "1234", "CUP", "CUP ", 0L).getOrThrow()
+    repository.openShift(0L, "Apertura", "admin").getOrThrow()
+    val p1 = repository.saveProduct(null, "TAB-1", "Café", "", "Bebidas", 100L, 200L, 20.0, 1.0, performedBy = "admin").getOrThrow()
+
+    val vm = NexoViewModel(repository, backupManager, pdfGenerator, imageStore)
+    vm.appState.first { it.products.isNotEmpty() }
+
+    assertEquals(listOf(1), vm.saleCartTabs.value.map { it.clientNumber })
+    vm.createSaleCart() // 2
+    vm.createSaleCart() // 3
+    vm.createSaleCart() // 4
+    assertEquals(listOf(1, 2, 3, 4), vm.saleCartTabs.value.map { it.clientNumber })
+
+    // Close Cliente 2 and Cliente 3 -> next created must reuse 2, then 3 (never 5)
+    vm.closeSaleCart(1) // removes Cliente 2 -> [1, 3, 4]
+    vm.closeSaleCart(1) // removes Cliente 3 -> [1, 4]
+    vm.createSaleCart()
+    assertEquals(listOf(1, 4, 2), vm.saleCartTabs.value.map { it.clientNumber })
+    vm.createSaleCart()
+    assertEquals(listOf(1, 4, 2, 3), vm.saleCartTabs.value.map { it.clientNumber })
+
+    // Select Cliente 4 (index 1), add item, checkout -> that tab closes automatically
+    vm.selectSaleCart(1)
+    assertTrue(vm.addToSaleCart(p1, 1.0))
+    var finished = false
+    vm.confirmSale(0L, PaymentMethod.CASH, 200L, "", "", null) { finished = true }
+    vm.appState.first { it.sales.isNotEmpty() }
+    assertTrue(finished)
+    assertEquals(listOf(1, 2, 3), vm.saleCartTabs.value.map { it.clientNumber })
+  }
+
+  @Test
+  fun `processSaleReturn handles restock vs defective items, cash split to Capital+, and receipt preview`() = runBlocking {
+    repository.setupBusinessAndAdmin("Tienda Devoluciones", "Luis", "admin", "1234", "CUP", "CUP ", 0L).getOrThrow()
+    val shiftId = repository.openShift(0L, "Turno dev", "admin").getOrThrow()
+    val prod = repository.saveProduct(null, "DEV-1", "Leche", "", "Lácteos", 200L, 500L, 10.0, 2.0, performedBy = "admin").getOrThrow()
+
+    val saleBeforeReturn = repository.confirmSale(
+      lines = listOf(SaleCartLine(prod.id, 4.0)), // total = 2000 cents, profit = 1200 cents
+      discountCents = 0L,
+      paymentMethod = PaymentMethod.CASH,
+      amountPaidCents = 2_000L,
+      notes = "",
+      performedBy = "admin",
+    ).getOrThrow()
+
+    // Stock after sale = 6.0; withdraw 1500 cents as expense -> remaining shift cash = 500 cents
+    repository.recordExpense(ExpenseCategory.OTHER, "Hielo", 1_500L, System.currentTimeMillis(), PaymentMethod.CASH, "", "admin").getOrThrow()
+
+    val saleId = saleBeforeReturn.sale.id
+    val saleItemId = saleBeforeReturn.items.first().id
+
+    // Return 2 units total: 1 restockable (500 cents), 1 defective (500 cents) -> refund 1000 cents cash
+    // Shift has only 500 cash -> deducts 500 cash (0 left, never negative) + 500 Capital+
+    repository.processSaleReturn(
+      saleId = saleId,
+      returnLines = listOf(
+        SaleReturnLine(saleItemId = saleItemId, quantity = 1.0, restockToSellable = true),
+        SaleReturnLine(saleItemId = saleItemId, quantity = 1.0, restockToSellable = false),
+      ),
+      refundMethod = PaymentMethod.CASH,
+      reason = "Caja rota y cambio",
+      performedBy = "admin",
+    ).getOrThrow()
+
+    // Stock: 6.0 + 1.0 (restock) + 1.0 (defective return) - 1.0 (damaged write-off) = 7.0
+    val prodAfter = db.productDao().getById(prod.id)!!
+    assertEquals(7.0, prodAfter.stock, 0.001)
+
+    val saleAfter = repository.salesFlow.first().first { it.sale.id == saleId }
+    assertEquals(1_000L, saleAfter.sale.returnedCents)
+    assertEquals(1_000L, saleAfter.sale.netTotalCents)
+    assertEquals(2.0, saleAfter.items.first().returnedQuantity, 0.001)
+
+    val balances = repository.computeCurrentShiftChannelBalances(
+      activeShift = repository.getShift(shiftId)!!,
+      cashMovements = repository.cashMovementsFlow.first(),
+    )
+    assertEquals(0L, balances.first) // 2000 - 1500 - 500 = 0 (never negative)
+
+    val cfg = repository.getBusinessConfig()!!
+    val receiptTxt = TicketPrinter.salePreview(saleAfter, cfg, 58)
+    assertTrue(receiptTxt.contains("DEVOLUCION"))
+    assertTrue(receiptTxt.contains("NETO COBRADO:"))
+
+    val shiftTicket = TicketPrinter.shiftPreview(
+      shift = repository.getShift(shiftId)!!,
+      symbol = cfg.currencySymbol,
+      dateFormat = cfg.dateFormatPattern,
+      paperWidthMm = 58,
+      businessName = cfg.businessName,
+      sales = repository.salesFlow.first(),
+      purchases = repository.purchasesFlow.first(),
+      expenses = repository.expensesFlow.first(),
+      writeOffMovements = repository.movementsFlow.first(),
+      cashMovements = repository.cashMovementsFlow.first(),
+    )
+    assertTrue(shiftTicket.contains("Hielo"))
+    assertTrue(shiftTicket.contains("Devoluciones ef.:"))
+  }
+
+  @Test
+  fun `ProductMetadataCodec, persistent category CRUD, and sale price update work end-to-end`() = runBlocking {
+    repository.setupBusinessAndAdmin("Tienda Cat", "Ana", "admin", "1234", "CUP", "CUP ", 0L).getOrThrow()
+    val encoded = ProductMetadataCodec.composeDescription("Kg", "Importado")
+    val (u, note) = ProductMetadataCodec.extractUnitAndDescription(encoded)
+    assertEquals("Kg", u)
+    assertEquals("Importado", note)
+
+    repository.addSavedCategory("Bebidas Frías").getOrThrow()
+    val p = repository.saveProduct(null, "CAT-1", "Refresco", encoded, "Bebidas Frías", 100L, 200L, 5.0, 1.0, performedBy = "admin").getOrThrow()
+
+    repository.renameCategory("Bebidas Frías", "Líquidos").getOrThrow()
+    assertEquals("Líquidos", db.productDao().getById(p.id)!!.category)
+    assertTrue(repository.savedCategoriesFlow.first().contains("Líquidos"))
+
+    repository.updateProductSalePrice(p.id, 350L).getOrThrow()
+    assertEquals(350L, db.productDao().getById(p.id)!!.salePriceCents)
+
+    repository.removeCategory("Líquidos").getOrThrow()
+    assertEquals("General", db.productDao().getById(p.id)!!.category)
+  }
 }
+
 

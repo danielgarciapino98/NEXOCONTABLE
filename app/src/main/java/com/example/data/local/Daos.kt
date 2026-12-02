@@ -72,10 +72,10 @@ interface UserAccountDao {
 
 @Dao
 interface ProductDao {
-  @Query("SELECT * FROM products WHERE isActive = 1 ORDER BY name ASC")
+  @Query("SELECT * FROM products WHERE isActive = 1 ORDER BY name COLLATE NOCASE ASC")
   fun observeActiveProducts(): Flow<List<ProductEntity>>
 
-  @Query("SELECT * FROM products ORDER BY name ASC")
+  @Query("SELECT * FROM products ORDER BY name COLLATE NOCASE ASC")
   suspend fun getAllProducts(): List<ProductEntity>
 
   @Query("SELECT * FROM products WHERE id = :id LIMIT 1")
@@ -92,6 +92,9 @@ interface ProductDao {
 
   @Update
   suspend fun update(product: ProductEntity)
+
+  @Query("UPDATE products SET category = :newCategory, updatedAt = :updatedAt WHERE LOWER(category) = LOWER(:oldCategory)")
+  suspend fun renameCategory(oldCategory: String, newCategory: String, updatedAt: Long)
 
   @Query("DELETE FROM products")
   suspend fun deleteAll()
@@ -150,6 +153,12 @@ interface SaleDao {
   @Insert
   suspend fun insertItems(items: List<SaleItemEntity>)
 
+  @Update
+  suspend fun updateSale(sale: SaleEntity)
+
+  @Update
+  suspend fun updateSaleItems(items: List<SaleItemEntity>)
+
   @Insert(onConflict = OnConflictStrategy.REPLACE)
   suspend fun insertAllSales(sales: List<SaleEntity>)
 
@@ -180,6 +189,10 @@ interface PurchaseDao {
 
   @Query("SELECT * FROM purchases WHERE id = :id LIMIT 1")
   suspend fun getById(id: Long): PurchaseEntity?
+
+  @Transaction
+  @Query("SELECT * FROM purchases WHERE id = :id LIMIT 1")
+  suspend fun getPurchaseWithItems(id: Long): PurchaseWithItems?
 
   @Transaction
   @Query("SELECT * FROM purchases WHERE purchaseDate BETWEEN :from AND :to ORDER BY purchaseDate DESC, id DESC")

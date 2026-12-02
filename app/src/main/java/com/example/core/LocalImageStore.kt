@@ -3,6 +3,8 @@ package com.example.core
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.net.Uri
 import android.util.Base64
 import androidx.core.content.FileProvider
@@ -91,6 +93,95 @@ class LocalImageStore(private val context: Context) {
     }
   }
 
+  suspend fun decodeEditableBitmapFromUri(uri: Uri, maxDim: Int = 1440): Result<Bitmap> = withContext(Dispatchers.IO) {
+    runCatching {
+      val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+        ?: error("No se pudo leer la imagen seleccionada.")
+      val exifRot = runCatching {
+        context.contentResolver.openInputStream(uri)?.use { ExifInterface(it) }?.let { exif ->
+          when (exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+            ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+            ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+            else -> 0f
+          }
+        } ?: 0f
+      }.getOrDefault(0f)
+      decodeAndOrientBitmap(bytes, exifRot, maxDim)
+    }
+  }
+
+  suspend fun decodeEditableBitmapFromFile(tempFile: File, maxDim: Int = 1440): Result<Bitmap> = withContext(Dispatchers.IO) {
+    runCatching {
+      val bytes = tempFile.readBytes()
+      val exifRot = runCatching {
+        val exif = ExifInterface(tempFile.absolutePath)
+        when (exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+          ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+          ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+          ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+          else -> 0f
+        }
+      }.getOrDefault(0f)
+      tempFile.delete()
+      decodeAndOrientBitmap(bytes, exifRot, maxDim)
+    }
+  }
+
+  private fun decodeAndOrientBitmap(bytes: ByteArray, rotationDeg: Float, maxDim: Int): Bitmap {
+    val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+    var sampleSize = 1
+    while (opts.outWidth / sampleSize > maxDim * 2 || opts.outHeight / sampleSize > maxDim * 2) {
+      sampleSize *= 2
+    }
+    val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+    val raw = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
+      ?: error("Formato de imagen no compatible.")
+    val oriented = if (rotationDeg != 0f) {
+      val matrix = Matrix().apply { postRotate(rotationDeg) }
+      Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, matrix, true).also {
+        if (it !== raw) raw.recycle()
+      }
+    } else {
+      raw
+    }
+    return if (oriented.width > maxDim || oriented.height > maxDim) {
+      val ratio = minOf(maxDim.toFloat() / oriented.width, maxDim.toFloat() / oriented.height)
+      Bitmap.createScaledBitmap(
+        oriented,
+        (oriented.width * ratio).toInt().coerceAtLeast(1),
+        (oriented.height * ratio).toInt().coerceAtLeast(1),
+        true,
+      ).also { if (it !== oriented) oriented.recycle() }
+    } else {
+      oriented
+    }
+  }
+
+  suspend fun saveCroppedProductBitmap(bitmap: Bitmap): Result<String> = withContext(Dispatchers.IO) {
+    runCatching {
+      val maxSide = 960
+      val scaled = if (bitmap.width > maxSide || bitmap.height > maxSide) {
+        val ratio = minOf(maxSide.toFloat() / bitmap.width, maxSide.toFloat() / bitmap.height)
+        Bitmap.createScaledBitmap(
+          bitmap,
+          (bitmap.width * ratio).toInt().coerceAtLeast(1),
+          (bitmap.height * ratio).toInt().coerceAtLeast(1),
+          true,
+        )
+      } else {
+        bitmap
+      }
+      val outFile = File(productDir, "prod_${UUID.randomUUID()}.jpg")
+      FileOutputStream(outFile).use { fos ->
+        scaled.compress(Bitmap.CompressFormat.JPEG, 85, fos)
+      }
+      if (scaled !== bitmap) scaled.recycle()
+      outFile.absolutePath
+    }
+  }
+
   /**
    * Saves the original Transfermovil QR image verbatim without altering or regenerating QR data.
    */
@@ -144,6 +235,31 @@ class LocalImageStore(private val context: Context) {
     } catch (_: Exception) {
       null
     }
+  }
+
+  fun readFileBytes(path: String?): ByteArray? {
+    if (path.isNullOrBlank()) return null
+    val f = File(path)
+    if (!f.exists() || !f.isFile) return null
+    return runCatching { f.readBytes() }.getOrNull()
+  }
+
+  fun saveProductImageBytes(bytes: ByteArray): String? {
+    if (bytes.isEmpty()) return null
+    return runCatching {
+      val outFile = File(productDir, "prod_${UUID.randomUUID()}.jpg")
+      outFile.writeBytes(bytes)
+      outFile.absolutePath
+    }.getOrNull()
+  }
+
+  fun saveQrImageBytes(bytes: ByteArray): String? {
+    if (bytes.isEmpty()) return null
+    return runCatching {
+      val outFile = File(qrDir, "qr_${UUID.randomUUID()}.img")
+      outFile.writeBytes(bytes)
+      outFile.absolutePath
+    }.getOrNull()
   }
 
   fun decodeBitmap(path: String?): Bitmap? {

@@ -172,6 +172,13 @@ fun BarcodeScannerDialog(
     }
   }
 
+  LaunchedEffect(statusFeedback) {
+    if (statusFeedback != null) {
+      delay(2500L)
+      statusFeedback = null
+    }
+  }
+
   val handleDetectedCode: (String) -> Unit = { scannedRaw ->
     val clean = scannedRaw.trim()
     if (clean.isNotEmpty()) {
@@ -434,6 +441,7 @@ fun BarcodeScannerDialog(
                       } else if (onAddScannedToCart(scannedProduct, qty)) {
                         statusFeedback = "Añadido: ${Formatters.formatQuantity(qty)}x ${scannedProduct.name}"
                         posQtyInput = "1"
+                        lastScannedCode = null
                       }
                     },
                     modifier = Modifier.fillMaxWidth().testTag("pos_scanner_add_to_cart_button"),
@@ -441,14 +449,6 @@ fun BarcodeScannerDialog(
                     Icon(Icons.Outlined.ShoppingCartCheckout, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
                     Text("Añadir al carrito")
-                  }
-                }
-
-                if (statusFeedback != null) {
-                  Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Outlined.CheckCircle, contentDescription = null, tint = nexo.profit, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text(statusFeedback!!, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface)
                   }
                 }
               }
@@ -485,24 +485,43 @@ fun BarcodeScannerDialog(
           }
         }
 
-        OutlinedTextField(
-          value = manualCode,
-          onValueChange = { manualCode = it },
-          label = { Text("O ingresa el código manualmente") },
-          trailingIcon = { ClearTextButton(value = manualCode, onClear = { manualCode = "" }) },
-          singleLine = true,
-          modifier = Modifier.fillMaxWidth().testTag("scanner_manual_code_input"),
-        )
-        if (manualCode.isNotBlank()) {
-          Button(
-            onClick = {
-              val typed = manualCode.trim()
-              if (continuousPosMode) manualCode = ""
-              handleDetectedCode(typed)
-            },
-            modifier = Modifier.fillMaxWidth().testTag("scanner_manual_submit_button"),
+        if (statusFeedback != null) {
+          Surface(
+            shape = MaterialTheme.shapes.small,
+            color = nexo.profitContainer,
+            modifier = Modifier.fillMaxWidth(),
           ) {
-            Text(if (continuousPosMode) "Buscar código" else "Usar código", fontWeight = FontWeight.SemiBold)
+            Row(
+              modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Icon(Icons.Outlined.CheckCircle, contentDescription = null, tint = nexo.profit, modifier = Modifier.size(16.dp))
+              Spacer(Modifier.width(6.dp))
+              Text(statusFeedback!!, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface)
+            }
+          }
+        }
+
+        if (!hasPermission || cameraError != null) {
+          OutlinedTextField(
+            value = manualCode,
+            onValueChange = { manualCode = it },
+            label = { Text("O ingresa el código manualmente") },
+            trailingIcon = { ClearTextButton(value = manualCode, onClear = { manualCode = "" }) },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().testTag("scanner_manual_code_input"),
+          )
+          if (manualCode.isNotBlank()) {
+            Button(
+              onClick = {
+                val typed = manualCode.trim()
+                if (continuousPosMode) manualCode = ""
+                handleDetectedCode(typed)
+              },
+              modifier = Modifier.fillMaxWidth().testTag("scanner_manual_submit_button"),
+            ) {
+              Text(if (continuousPosMode) "Buscar código" else "Usar código", fontWeight = FontWeight.SemiBold)
+            }
           }
         }
       }

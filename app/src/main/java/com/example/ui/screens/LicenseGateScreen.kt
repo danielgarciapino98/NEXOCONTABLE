@@ -6,11 +6,13 @@ import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -42,6 +44,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.core.Formatters
 import com.example.core.LicenseReserveState
@@ -147,11 +150,12 @@ fun LicenseGateScreen(
               onClick = {
                 whatsappError = !openWhatsAppWithCode(context, requestedNumber)
               },
-              modifier = Modifier.fillMaxWidth().height(46.dp).testTag("license_gate_whatsapp_button"),
+              contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+              modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("license_gate_whatsapp_button"),
             ) {
               Icon(Icons.AutoMirrored.Outlined.Send, contentDescription = null, modifier = Modifier.size(18.dp))
               Spacer(Modifier.width(8.dp))
-              Text("Contactar por WhatsApp")
+              Text("Contactar por WhatsApp", textAlign = TextAlign.Center)
             }
             if (whatsappError) {
               Text(
@@ -201,11 +205,15 @@ fun LicenseGateScreen(
 
           OutlinedButton(
             onClick = onContinueReadOnly,
-            modifier = Modifier.fillMaxWidth().height(48.dp).testTag("license_gate_consult_button"),
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("license_gate_consult_button"),
           ) {
             Icon(Icons.Outlined.Visibility, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(6.dp))
-            Text("Consultar y Exportar Datos (Solo Lectura)")
+            Text(
+              text = "Consultar y Exportar Datos (Solo Lectura)",
+              textAlign = TextAlign.Center,
+            )
           }
         }
       }

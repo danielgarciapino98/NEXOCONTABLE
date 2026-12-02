@@ -1,6 +1,7 @@
 package com.example.ui
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -39,6 +40,7 @@ import com.example.data.repository.InventoryAuditDraftLine
 import com.example.data.repository.NexoRepository
 import com.example.data.repository.PurchaseCartLine
 import com.example.data.repository.SaleCartLine
+import com.example.data.repository.SaleReturnLine
 import com.example.data.repository.ShiftStockAdjustment
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -72,7 +74,7 @@ sealed interface AuthGateState {
 data class NexoAppState(
   val authState: AuthGateState = AuthGateState.Loading,
   val config: BusinessConfigEntity? = null,
-  val licenseStatus: LicenseStatus = LicenseStatus.Trial(0L, 0L, 14),
+  val licenseStatus: LicenseStatus = LicenseStatus.Trial(0L, 0L, 7),
   val products: List<ProductEntity> = emptyList(),
   val movements: List<InventoryMovementEntity> = emptyList(),
   val sales: List<SaleWithItems> = emptyList(),
@@ -84,6 +86,7 @@ data class NexoAppState(
   val cashDenominations: List<CashDenominationEntity> = emptyList(),
   val cashAudits: List<CashAuditEntity> = emptyList(),
   val inventoryAudits: List<InventoryAuditWithItems> = emptyList(),
+  val savedCategories: List<String> = listOf("General"),
 ) {
   val hasMovements: Boolean
     get() = sales.isNotEmpty() || purchases.isNotEmpty() || expenses.isNotEmpty() ||
@@ -93,6 +96,13 @@ data class NexoAppState(
 data class SaleCartEntry(
   val product: ProductEntity,
   val quantity: Double,
+)
+
+data class SaleCartTab(
+  val id: Int,
+  val clientNumber: Int = id,
+  val label: String,
+  val items: List<SaleCartEntry> = emptyList(),
 )
 
 data class PurchaseCartEntry(
@@ -140,8 +150,9 @@ class NexoViewModel(
     repository.cashDenominationsFlow,
     repository.cashAuditsFlow,
     repository.inventoryAuditsFlow,
-  ) { accounts, denoms, cashAudits, invAudits ->
-    Quad(accounts, denoms, cashAudits, invAudits)
+    repository.savedCategoriesFlow,
+  ) { accounts, denoms, cashAudits, invAudits, savedCats ->
+    Penta(accounts, denoms, cashAudits, invAudits, savedCats)
   }
 
   private val licenseStateFlow: Flow<LicenseReserveState> =
@@ -158,6 +169,12 @@ class NexoViewModel(
     scope = viewModelScope,
     started = SharingStarted.WhileSubscribed(5000),
     initialValue = null,
+  )
+
+  val printerPaperWidthMm: StateFlow<Int> = repository.printerPaperWidthMmFlow.stateIn(
+    scope = viewModelScope,
+    started = SharingStarted.WhileSubscribed(5000),
+    initialValue = 58,
   )
 
   val activeShift: StateFlow<WorkShiftEntity?> = repository.activeShiftFlow.stateIn(
@@ -211,6 +228,7 @@ class NexoViewModel(
       cashDenominations = aud.second,
       cashAudits = aud.third,
       inventoryAudits = aud.fourth,
+      savedCategories = aud.fifth,
     )
   }.stateIn(
     scope = viewModelScope,
@@ -236,6 +254,13 @@ class NexoViewModel(
   private val _scannedProductCode = MutableStateFlow<String?>(null)
   val scannedProductCode: StateFlow<String?> = _scannedProductCode.asStateFlow()
 
+  private var purchaseEntryDialogOpen: Boolean = false
+
+  fun setPurchaseEntryDialogOpen(open: Boolean) {
+    purchaseEntryDialogOpen = open
+    if (!open) _scannedProductCode.value = null
+  }
+
   fun clearScannedProductCode() {
     _scannedProductCode.value = null
   }
@@ -250,16 +275,35 @@ class NexoViewModel(
       it.code.equals(code, ignoreCase = true)
     }
     if (product != null) {
-      notify("Producto: ${product.name}")
       when (currentRoute) {
-        "sales" -> addToSaleCart(product)
-        "inventory" -> _scannedInventoryProduct.value = product
-        "shift_close" -> _scannedCloseProduct.value = product
-        "finance" -> _scannedProductCode.value = code
+        "sales" -> {
+          notify("Producto: ${product.name}")
+          addToSaleCart(product)
+        }
+        "inventory" -> {
+          notify("Producto: ${product.name}")
+          _scannedInventoryProduct.value = product
+        }
+        "shift_close" -> {
+          notify("Producto: ${product.name}")
+          _scannedCloseProduct.value = product
+        }
+        "finance" -> {
+          if (purchaseEntryDialogOpen) {
+            notify("Producto: ${product.name}")
+            _scannedProductCode.value = code
+          }
+        }
       }
     } else {
-      if (currentRoute == "finance") _scannedProductCode.value = code
-      notify("Código $code no encontrado")
+      when (currentRoute) {
+        "finance" -> {
+          if (purchaseEntryDialogOpen) {
+            _scannedProductCode.value = code
+          }
+        }
+        else -> notify("Código $code no encontrado")
+      }
     }
   }
 
@@ -269,6 +313,14 @@ class NexoViewModel(
   private val _dashboardPeriod = MutableStateFlow(DashboardPeriod.DAY)
   val dashboardPeriod: StateFlow<DashboardPeriod> = _dashboardPeriod.asStateFlow()
 
+  private val _saleCartTabs = MutableStateFlow(listOf(SaleCartTab(id = 1, clientNumber = 1, label = "Cliente 1")))
+  val saleCartTabs: StateFlow<List<SaleCartTab>> = _saleCartTabs.asStateFlow()
+
+  private val _activeSaleCartIndex = MutableStateFlow(0)
+  val activeSaleCartIndex: StateFlow<Int> = _activeSaleCartIndex.asStateFlow()
+
+  private var nextSaleCartId = 2
+
   private val _saleCart = MutableStateFlow<List<SaleCartEntry>>(emptyList())
   val saleCart: StateFlow<List<SaleCartEntry>> = _saleCart.asStateFlow()
 
@@ -277,6 +329,9 @@ class NexoViewModel(
 
   private val _lastCompletedSale = MutableStateFlow<SaleWithItems?>(null)
   val lastCompletedSale: StateFlow<SaleWithItems?> = _lastCompletedSale.asStateFlow()
+
+  private val _lastCompletedPurchase = MutableStateFlow<PurchaseWithItems?>(null)
+  val lastCompletedPurchase: StateFlow<PurchaseWithItems?> = _lastCompletedPurchase.asStateFlow()
 
   private val _pendingBackupPreview = MutableStateFlow<BackupPreview?>(null)
   val pendingBackupPreview: StateFlow<BackupPreview?> = _pendingBackupPreview.asStateFlow()
@@ -338,9 +393,80 @@ class NexoViewModel(
     }
   }
 
+  private fun resetAllSaleCarts() {
+    nextSaleCartId = 2
+    _saleCartTabs.value = listOf(SaleCartTab(id = 1, clientNumber = 1, label = "Cliente 1"))
+    _activeSaleCartIndex.value = 0
+    _saleCart.value = emptyList()
+  }
+
+  private fun setActiveSaleCartItems(items: List<SaleCartEntry>) {
+    val tabs = _saleCartTabs.value.toMutableList()
+    val idx = _activeSaleCartIndex.value.coerceIn(0, tabs.lastIndex)
+    tabs[idx] = tabs[idx].copy(items = items)
+    _saleCartTabs.value = tabs
+    _saleCart.value = items
+  }
+
+  fun selectSaleCart(index: Int) {
+    val tabs = _saleCartTabs.value
+    if (index in tabs.indices) {
+      _activeSaleCartIndex.value = index
+      _saleCart.value = tabs[index].items
+    }
+  }
+
+  fun createSaleCart() {
+    val tabs = _saleCartTabs.value
+    if (tabs.size >= MAX_SALE_CARTS) {
+      notify("Máximo $MAX_SALE_CARTS carritos simultáneos")
+      return
+    }
+    val usedNumbers = tabs.map { it.clientNumber }.toSet()
+    val freeNumber = (1..MAX_SALE_CARTS).first { it !in usedNumbers }
+    val newTab = SaleCartTab(
+      id = nextSaleCartId,
+      clientNumber = freeNumber,
+      label = "Cliente $freeNumber",
+    )
+    nextSaleCartId += 1
+    val updated = tabs + newTab
+    _saleCartTabs.value = updated
+    _activeSaleCartIndex.value = updated.lastIndex
+    _saleCart.value = emptyList()
+  }
+
+  fun closeSaleCart(index: Int) {
+    val tabs = _saleCartTabs.value
+    if (index !in tabs.indices) return
+    if (tabs.size == 1) {
+      val normalized = listOf(tabs[0].copy(clientNumber = 1, label = "Cliente 1", items = emptyList()))
+      _saleCartTabs.value = normalized
+      _activeSaleCartIndex.value = 0
+      _saleCart.value = emptyList()
+      return
+    }
+    val updated = tabs.toMutableList().apply { removeAt(index) }
+    val nextIdx = _activeSaleCartIndex.value.let { current ->
+      when {
+        index < current -> current - 1
+        current >= updated.size -> updated.lastIndex
+        else -> current
+      }
+    }.coerceIn(0, updated.lastIndex)
+    val normalized = if (updated.size == 1 && updated[0].items.isEmpty()) {
+      listOf(updated[0].copy(clientNumber = 1, label = "Cliente 1"))
+    } else {
+      updated
+    }
+    _saleCartTabs.value = normalized
+    _activeSaleCartIndex.value = nextIdx
+    _saleCart.value = normalized[nextIdx].items
+  }
+
   fun logout() {
     viewModelScope.launch {
-      _saleCart.value = emptyList()
+      resetAllSaleCarts()
       _purchaseCart.value = emptyList()
       repository.logout()
     }
@@ -369,6 +495,62 @@ class NexoViewModel(
       imageStore.saveProductImageFromFile(tempFile)
         .onSuccess(onSaved)
         .onFailure { notify(it.message ?: "No se pudo procesar la foto") }
+    }
+  }
+
+  suspend fun decodeProductBitmapFromUri(uri: Uri): Result<Bitmap> {
+    return imageStore.decodeEditableBitmapFromUri(uri).onFailure {
+      notify(it.message ?: "No se pudo leer la imagen")
+    }
+  }
+
+  suspend fun decodeProductBitmapFromFile(tempFile: File): Result<Bitmap> {
+    return imageStore.decodeEditableBitmapFromFile(tempFile).onFailure {
+      notify(it.message ?: "No se pudo procesar la foto")
+    }
+  }
+
+  fun saveCroppedProductBitmap(bitmap: Bitmap, onSaved: (String) -> Unit) {
+    viewModelScope.launch {
+      imageStore.saveCroppedProductBitmap(bitmap)
+        .onSuccess(onSaved)
+        .onFailure { notify(it.message ?: "No se pudo guardar la imagen") }
+    }
+  }
+
+  fun addCategory(name: String, onDone: () -> Unit = {}) {
+    viewModelScope.launch {
+      repository.addSavedCategory(name)
+        .onSuccess { onDone() }
+        .onFailure { notify(it.message ?: "No se pudo crear la categoría") }
+    }
+  }
+
+  fun renameCategory(oldName: String, newName: String, onDone: () -> Unit = {}) {
+    if (_isBusy.value) return
+    viewModelScope.launch {
+      _isBusy.value = true
+      try {
+        repository.renameCategory(oldName, newName)
+          .onSuccess { notify("Categoría actualizada"); onDone() }
+          .onFailure { notify(it.message ?: "No se pudo renombrar la categoría") }
+      } finally {
+        _isBusy.value = false
+      }
+    }
+  }
+
+  fun removeCategory(name: String, onDone: () -> Unit = {}) {
+    if (_isBusy.value) return
+    viewModelScope.launch {
+      _isBusy.value = true
+      try {
+        repository.removeCategory(name)
+          .onSuccess { notify("Categoría eliminada (productos movidos a General)"); onDone() }
+          .onFailure { notify(it.message ?: "No se pudo eliminar la categoría") }
+      } finally {
+        _isBusy.value = false
+      }
     }
   }
 
@@ -434,6 +616,7 @@ class NexoViewModel(
     salePriceCents: Long,
     initialStock: Double,
     minStock: Double,
+    imagePath: String? = null,
     onCreated: (ProductEntity) -> Unit,
   ) {
     if (_isBusy.value) return
@@ -452,6 +635,7 @@ class NexoViewModel(
           initialStock = initialStock,
           minStock = minStock,
           performedBy = user,
+          imagePath = imagePath,
         ).onSuccess { product ->
           addToPurchaseCart(product, 1.0, product.costPriceCents)
           notify("Producto ${product.code} creado y agregado a la entrada")
@@ -459,6 +643,30 @@ class NexoViewModel(
         }.onFailure {
           notify(it.message ?: "No se pudo crear el producto")
         }
+      } finally {
+        _isBusy.value = false
+      }
+    }
+  }
+
+  fun updateProductSalePrice(
+    productId: Long,
+    newSalePriceCents: Long,
+    onUpdated: (ProductEntity) -> Unit = {},
+  ) {
+    if (_isBusy.value) return
+    viewModelScope.launch {
+      _isBusy.value = true
+      try {
+        repository.updateProductSalePrice(productId, newSalePriceCents)
+          .onSuccess { updated ->
+            _purchaseCart.value = _purchaseCart.value.map { entry ->
+              if (entry.product.id == updated.id) entry.copy(product = updated) else entry
+            }
+            notify("Precio de venta actualizado")
+            onUpdated(updated)
+          }
+          .onFailure { notify(it.message ?: "Error actualizando precio de venta") }
       } finally {
         _isBusy.value = false
       }
@@ -604,7 +812,7 @@ class NexoViewModel(
       }
       current.add(SaleCartEntry(liveProduct, quantity))
     }
-    _saleCart.value = current
+    setActiveSaleCartItems(current)
     return true
   }
 
@@ -622,16 +830,16 @@ class NexoViewModel(
         return
       }
       current[idx] = current[idx].copy(product = product, quantity = newQty)
-      _saleCart.value = current
+      setActiveSaleCartItems(current)
     }
   }
 
   fun removeFromSaleCart(productId: Long) {
-    _saleCart.value = _saleCart.value.filterNot { it.product.id == productId }
+    setActiveSaleCartItems(_saleCart.value.filterNot { it.product.id == productId })
   }
 
   fun clearSaleCart() {
-    _saleCart.value = emptyList()
+    setActiveSaleCartItems(emptyList())
   }
 
   fun confirmSale(
@@ -659,12 +867,47 @@ class NexoViewModel(
           customerName = customerName,
           paymentAccountId = paymentAccountId,
         ).onSuccess { sale ->
-          _saleCart.value = emptyList()
+          if (_saleCartTabs.value.size > 1) {
+            closeSaleCart(_activeSaleCartIndex.value)
+          } else {
+            closeSaleCart(0)
+          }
           _lastCompletedSale.value = sale
           notify("Venta ${sale.sale.receiptNumber} confirmada")
           onDone()
         }.onFailure {
           notify(it.message ?: "Error al confirmar la venta")
+        }
+      } finally {
+        _isBusy.value = false
+      }
+    }
+  }
+
+  fun processSaleReturn(
+    saleId: Long,
+    returnLines: List<SaleReturnLine>,
+    refundMethod: PaymentMethod,
+    reason: String,
+    onDone: () -> Unit = {},
+  ) {
+    if (_isBusy.value) return
+    val user = (appState.value.authState as? AuthGateState.Authenticated)?.username ?: "admin"
+    viewModelScope.launch {
+      _isBusy.value = true
+      try {
+        repository.processSaleReturn(
+          saleId = saleId,
+          returnLines = returnLines,
+          refundMethod = refundMethod,
+          reason = reason,
+          performedBy = user,
+        ).onSuccess { updatedSale ->
+          _lastCompletedSale.value = updatedSale
+          notify("Devolución registrada en ${updatedSale.sale.receiptNumber}")
+          onDone()
+        }.onFailure {
+          notify(it.message ?: "Error al registrar devolución")
         }
       } finally {
         _isBusy.value = false
@@ -678,6 +921,14 @@ class NexoViewModel(
 
   fun openReceipt(sale: SaleWithItems) {
     _lastCompletedSale.value = sale
+  }
+
+  fun dismissPurchaseReceiptDialog() {
+    _lastCompletedPurchase.value = null
+  }
+
+  fun openPurchaseReceipt(purchase: PurchaseWithItems) {
+    _lastCompletedPurchase.value = purchase
   }
 
   // Purchase Cart
@@ -720,9 +971,13 @@ class NexoViewModel(
           paymentMethod = paymentMethod,
           notes = notes,
           performedBy = user,
-        ).onSuccess {
+        ).onSuccess { purchaseId ->
           _purchaseCart.value = emptyList()
-          notify("Compra registrada y costo promedio actualizado")
+          val fullPurchase = runCatching { repository.getPurchaseWithItems(purchaseId) }.getOrNull()
+          if (fullPurchase != null) {
+            _lastCompletedPurchase.value = fullPurchase
+          }
+          notify("Entrada registrada y costo promedio actualizado")
           onDone()
         }.onFailure {
           notify(it.message ?: "Error al registrar compra")
@@ -1015,8 +1270,8 @@ class NexoViewModel(
       _isBusy.value = true
       try {
         val mac = repository.getTicketPrinterMac()
-        val lines = TicketPrinter.salePreview(sale, config).lines()
-        TicketPrinter(mac).printText(lines)
+        val widthMm = repository.getPrinterPaperWidthMm()
+        TicketPrinter(mac, widthMm).printSale(sale, config)
           .onSuccess { notify("Ticket de venta enviado a la impresora") }
           .onFailure { notify("No se pudo imprimir: ${it.message}") }
       } finally {
@@ -1025,51 +1280,90 @@ class NexoViewModel(
     }
   }
 
-  private fun buildShiftReportLines(shift: WorkShiftEntity): List<String> {
-    val cfg = appState.value.config
+  fun printPurchaseTicket(purchase: PurchaseWithItems) {
+    val config = appState.value.config ?: return
+    viewModelScope.launch {
+      _isBusy.value = true
+      try {
+        val mac = repository.getTicketPrinterMac()
+        val widthMm = repository.getPrinterPaperWidthMm()
+        TicketPrinter(mac, widthMm).printPurchase(purchase, config)
+          .onSuccess { notify("Ticket de entrada enviado a la impresora") }
+          .onFailure { notify("No se pudo imprimir: ${it.message}") }
+      } finally {
+        _isBusy.value = false
+      }
+    }
+  }
+
+  fun sharePurchasePdf(purchase: PurchaseWithItems) {
+    val cfg = appState.value.config ?: return
+    viewModelScope.launch {
+      _isBusy.value = true
+      try {
+        runCatching {
+          val file = pdfGenerator.generatePurchaseReceiptPdf(purchase, cfg)
+          pdfGenerator.sharePdf(file, "Compartir entrada ${purchase.purchase.invoiceNumber}")
+        }.onFailure { notify("No se pudo generar el PDF de entrada: ${it.message}") }
+      } finally {
+        _isBusy.value = false
+      }
+    }
+  }
+
+  fun savePurchasePdfToUri(context: Context, uri: Uri, purchase: PurchaseWithItems) {
+    val cfg = appState.value.config ?: return
+    viewModelScope.launch {
+      _isBusy.value = true
+      try {
+        val file = pdfGenerator.generatePurchaseReceiptPdf(purchase, cfg)
+        withContext(Dispatchers.IO) {
+          context.contentResolver.openOutputStream(uri)?.use { out ->
+            file.inputStream().use { it.copyTo(out) }
+          } ?: error("No se pudo abrir la ubicación elegida")
+        }
+        notify("PDF de entrada guardado correctamente")
+      } catch (e: Exception) {
+        notify("No se pudo guardar el PDF: ${e.message}")
+      } finally {
+        _isBusy.value = false
+      }
+    }
+  }
+
+  fun printPurchasePdf(activityContext: Context, purchase: PurchaseWithItems) {
+    val cfg = appState.value.config ?: return
+    viewModelScope.launch {
+      _isBusy.value = true
+      try {
+        runCatching {
+          val file = pdfGenerator.generatePurchaseReceiptPdf(purchase, cfg)
+          pdfGenerator.printPdf(activityContext, file, "Entrada ${purchase.purchase.invoiceNumber}")
+        }.onFailure { notify("No se pudo imprimir el PDF: ${it.message}") }
+      } finally {
+        _isBusy.value = false
+      }
+    }
+  }
+
+  private fun buildShiftReportLines(shift: WorkShiftEntity, widthMm: Int): List<String> {
+    val st = appState.value
+    val cfg = st.config
     val sym = cfg?.currencySymbol ?: "CUP "
     val df = cfg?.dateFormatPattern ?: "dd/MM/yyyy"
-    val lines = mutableListOf<String>()
-    cfg?.businessName?.takeIf { it.isNotBlank() }?.let { lines += it }
-    lines += "CIERRE DE TURNO #${shift.id}"
-    lines += "Usuario: ${shift.username}"
-    lines += "Abierto: ${Formatters.formatDateTime(shift.openedAt, df)}"
-    shift.closedAt?.let { lines += "Cerrado: ${Formatters.formatDateTime(it, df)}" }
-    lines += "--------------------------------"
-    lines += "Fondo inicial: ${Formatters.formatMoney(shift.openingCashCents, sym)}"
-    val json = runCatching { org.json.JSONObject(shift.summaryJson) }.getOrNull()
-    if (json != null) {
-      val salesCash = json.optLong("salesCashCents", 0L)
-      val salesTransf = json.optLong("salesTransferCents", 0L) + json.optLong("salesTransfermovilCents", 0L)
-      val salesCard = json.optLong("salesCardCents", 0L)
-      val manualIn = json.optLong("manualInCents", 0L)
-      val expensesCash = json.optLong("expensesCashCents", json.optLong("expensesCents", 0L))
-      val purchaseCash = json.optLong("purchasePaymentsCents", 0L)
-      val manualOut = json.optLong("manualOutCents", 0L)
-      val reportedTransf = json.optLong("reportedTransferCents", 0L)
-      val expectedTransf = json.optLong("transfersCents", salesTransf)
-      val stockDiff = json.optLong("stockDifferenceCents", 0L)
-      val writeOffs = json.optLong("writeOffCents", 0L)
-
-      lines += "Ventas efectivo (${json.optInt("salesCount", 0)} ops): ${Formatters.formatMoney(salesCash, sym)}"
-      if (manualIn > 0L) lines += "Entradas caja: ${Formatters.formatMoney(manualIn, sym)}"
-      if (expensesCash > 0L) lines += "Gastos efectivo: ${Formatters.formatMoney(expensesCash, sym)}"
-      if (purchaseCash > 0L) lines += "Compras efectivo: ${Formatters.formatMoney(purchaseCash, sym)}"
-      if (manualOut > 0L) lines += "Salidas caja: ${Formatters.formatMoney(manualOut, sym)}"
-      if (salesTransf > 0L || reportedTransf > 0L) {
-        lines += "Transferencias sistema: ${Formatters.formatMoney(expectedTransf, sym)}"
-        lines += "Transferencias report.: ${Formatters.formatMoney(reportedTransf, sym)}"
-      }
-      if (salesCard > 0L) lines += "Ventas tarjeta: ${Formatters.formatMoney(salesCard, sym)}"
-      if (writeOffs != 0L) lines += "Bajas / mermas (costo): ${Formatters.formatMoney(writeOffs, sym)}"
-      if (stockDiff != 0L) lines += "Dif. conteo fisico: ${Formatters.formatMoney(stockDiff, sym)}"
-    }
-    lines += "--------------------------------"
-    lines += "Esperado efectivo: ${Formatters.formatMoney(shift.expectedCashCents ?: 0L, sym)}"
-    lines += "Contado efectivo: ${Formatters.formatMoney(shift.countedCashCents ?: 0L, sym)}"
-    lines += "Diferencia efectivo: ${Formatters.formatMoney(shift.differenceCents ?: 0L, sym)}"
-    if (shift.notes.isNotBlank()) lines += "Notas: ${shift.notes}"
-    return lines
+    return TicketPrinter.shiftPreview(
+      shift = shift,
+      symbol = sym,
+      dateFormat = df,
+      paperWidthMm = widthMm,
+      businessName = cfg?.businessName.orEmpty(),
+      sales = st.sales,
+      purchases = st.purchases,
+      expenses = st.expenses,
+      writeOffMovements = st.movements,
+      lowStockProducts = st.products.filter { it.isActive && it.stock <= it.minStock },
+      cashMovements = st.cashMovements,
+    ).lines()
   }
 
   fun printShiftTicket(shiftId: Long) {
@@ -1077,9 +1371,10 @@ class NexoViewModel(
       _isBusy.value = true
       try {
         val shift = repository.getShift(shiftId) ?: return@launch
-        val lines = buildShiftReportLines(shift)
+        val widthMm = repository.getPrinterPaperWidthMm()
+        val lines = buildShiftReportLines(shift, widthMm)
         val mac = repository.getTicketPrinterMac()
-        TicketPrinter(mac).printText(lines)
+        TicketPrinter(mac, widthMm).printText(lines)
           .onSuccess { notify("Ticket de cierre enviado") }
           .onFailure { notify("No se pudo imprimir: ${it.message}") }
       } finally {
@@ -1149,7 +1444,8 @@ class NexoViewModel(
       _isBusy.value = true
       try {
         val mac = repository.getTicketPrinterMac()
-        TicketPrinter(mac).printTest(config)
+        val widthMm = repository.getPrinterPaperWidthMm()
+        TicketPrinter(mac, widthMm).printTest(config)
           .onSuccess { notify("Ticket de prueba enviado") }
           .onFailure { notify("No se pudo imprimir: ${it.message}") }
       } finally {
@@ -1163,6 +1459,13 @@ class NexoViewModel(
       repository.setTicketPrinterMac(mac)
       notify(if (mac.isNullOrBlank()) "Impresora desvinculada" else "Impresora guardada")
       onDone()
+    }
+  }
+
+  fun setPrinterPaperWidthMm(widthMm: Int) {
+    viewModelScope.launch {
+      repository.setPrinterPaperWidthMm(widthMm)
+      notify("Formato de papel: ${if (widthMm >= 80) "80 mm" else "58 mm"}")
     }
   }
 
@@ -1228,20 +1531,19 @@ class NexoViewModel(
     }
   }
 
-  // Backup Export & Verified Restore
+  // Backup Export & Verified Restore (ZIP + JSON backwards compatibility)
   fun exportBackupToUri(context: Context, uri: Uri) {
     if (_isBusy.value) return
     viewModelScope.launch {
       _isBusy.value = true
       try {
         runCatching {
-          val json = backupManager.createBackupJson()
           withContext(Dispatchers.IO) {
             context.contentResolver.openOutputStream(uri)?.use { out ->
-              out.write(json.toByteArray(StandardCharsets.UTF_8))
+              backupManager.createBackupZip(out)
             } ?: error("No se pudo escribir en la ubicación seleccionada")
           }
-        }.onSuccess { notify("Copia de seguridad guardada con verificación SHA-256") }
+        }.onSuccess { notify("Copia de seguridad ZIP guardada con verificación SHA-256") }
           .onFailure { notify("Error al crear copia: ${it.message}") }
       } finally {
         _isBusy.value = false
@@ -1254,19 +1556,52 @@ class NexoViewModel(
     viewModelScope.launch {
       _isBusy.value = true
       try {
-        val raw = runCatching {
+        val inspected = runCatching {
+          val tempZip = File(context.cacheDir, "restore_preview_${System.currentTimeMillis()}.zip")
+          var isZip = false
           withContext(Dispatchers.IO) {
-            context.contentResolver.openInputStream(uri)?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() }
-              ?: error("No se pudo leer el archivo")
+            context.contentResolver.openInputStream(uri)?.use { input ->
+              val header = ByteArray(2)
+              val read = input.read(header)
+              isZip = read == 2 && header[0] == 0x50.toByte() && header[1] == 0x4B.toByte()
+              if (isZip) {
+                tempZip.outputStream().use { out ->
+                  out.write(header, 0, read)
+                  input.copyTo(out)
+                }
+              } else {
+                val rest = input.readBytes()
+                val combined = if (read > 0) header.copyOf(read) + rest else rest
+                tempZip.delete()
+                return@withContext String(combined, StandardCharsets.UTF_8) to null
+              }
+            } ?: error("No se pudo leer el archivo")
+            null to tempZip
           }
         }
-        if (raw.isFailure) {
-          notify("Error leyendo archivo: ${raw.exceptionOrNull()?.message}")
+        if (inspected.isFailure) {
+          notify("Error leyendo archivo: ${inspected.exceptionOrNull()?.message}")
           return@launch
         }
-        backupManager.validateBackup(raw.getOrThrow())
-          .onSuccess { _pendingBackupPreview.value = it }
-          .onFailure { notify(it.message ?: "Archivo de copia inválido") }
+        val (rawJson, tempZip) = inspected.getOrThrow()
+        if (tempZip != null) {
+          backupManager.validateBackupZip(tempZip)
+            .onSuccess {
+              _pendingBackupPreview.value?.cachedZipFilePath?.let { old -> File(old).delete() }
+              _pendingBackupPreview.value = it
+            }
+            .onFailure {
+              tempZip.delete()
+              notify(it.message ?: "Archivo ZIP de copia inválido")
+            }
+        } else if (rawJson != null) {
+          backupManager.validateBackup(rawJson)
+            .onSuccess {
+              _pendingBackupPreview.value?.cachedZipFilePath?.let { old -> File(old).delete() }
+              _pendingBackupPreview.value = it
+            }
+            .onFailure { notify(it.message ?: "Archivo de copia inválido") }
+        }
       } finally {
         _isBusy.value = false
       }
@@ -1274,6 +1609,7 @@ class NexoViewModel(
   }
 
   fun cancelBackupRestore() {
+    _pendingBackupPreview.value?.cachedZipFilePath?.let { runCatching { File(it).delete() } }
     _pendingBackupPreview.value = null
   }
 
@@ -1283,10 +1619,16 @@ class NexoViewModel(
     viewModelScope.launch {
       _isBusy.value = true
       try {
-        backupManager.restoreVerifiedBackup(preview)
+        val result = if (preview.isZip) {
+          backupManager.restoreVerifiedZip(preview)
+        } else {
+          backupManager.restoreVerifiedBackup(preview)
+        }
+        result
           .onSuccess {
+            preview.cachedZipFilePath?.let { runCatching { File(it).delete() } }
             _pendingBackupPreview.value = null
-            _saleCart.value = emptyList()
+            resetAllSaleCarts()
             _purchaseCart.value = emptyList()
             notify("Copia de seguridad restaurada correctamente")
           }
@@ -1460,6 +1802,8 @@ class NexoViewModel(
   private data class Penta<A, B, C, D, E>(val first: A, val second: B, val third: C, val fourth: D, val fifth: E)
 
   companion object {
+    const val MAX_SALE_CARTS = 8
+
     fun factory(container: AppContainer): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
       @Suppress("UNCHECKED_CAST")
       override fun <T : ViewModel> create(modelClass: Class<T>): T {

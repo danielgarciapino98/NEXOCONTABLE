@@ -132,7 +132,7 @@ object LegalContent {
   """.trimIndent()
 
   val CLOSING = """
-    5. DECLARACI�"N FINAL
+    5. DECLARACIÓN FINAL
 
     Nexo Contable nace con el propósito de ofrecer una herramienta práctica, accesible y confiable para ayudar a los pequeños negocios a organizar y controlar sus operaciones.
 
@@ -143,4 +143,3 @@ object LegalContent {
 
   val ABOUT: String = HEADER + "\n\n" + CLOSING
 }
-

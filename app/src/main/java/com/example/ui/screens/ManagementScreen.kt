@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -44,6 +45,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -72,6 +74,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.core.Formatters
 import com.example.core.LegalContent
@@ -104,7 +107,9 @@ fun ManagementScreen(
   onRequestLicenseCode: ((Int) -> Unit) -> Unit,
   onActivateLicenseCode: (Int, String, () -> Unit) -> Unit,
   printerMac: String?,
+  printerPaperWidthMm: Int = 58,
   onSelectPrinter: (String?, () -> Unit) -> Unit,
+  onSelectPrinterPaperWidthMm: (Int) -> Unit = {},
   onPrintTestTicket: () -> Unit,
   onSaveSettings: (
     businessName: String,
@@ -168,7 +173,9 @@ fun ManagementScreen(
         isBusy = isBusy,
         onOpenLicenseTab = { selectedTab = 1 },
         printerMac = printerMac,
+        printerPaperWidthMm = printerPaperWidthMm,
         onSelectPrinter = onSelectPrinter,
+        onSelectPrinterPaperWidthMm = onSelectPrinterPaperWidthMm,
         onPrintTestTicket = onPrintTestTicket,
         onSaveSettings = onSaveSettings,
         onChangePassword = onChangePassword,
@@ -199,7 +206,7 @@ private fun BackupAndReportsTab(
   var restoreAuthError by remember { mutableStateOf<String?>(null) }
 
   val createBackupLauncher = rememberLauncherForActivityResult(
-    contract = ActivityResultContracts.CreateDocument("application/json"),
+    contract = ActivityResultContracts.CreateDocument("application/zip"),
   ) { uri ->
     if (uri != null) onExportBackup(context, uri)
   }
@@ -266,24 +273,26 @@ private fun BackupAndReportsTab(
           Button(
             onClick = {
               val datePart = Formatters.formatDate(System.currentTimeMillis(), "yyyy-MM-dd")
-              createBackupLauncher.launch("NexoContable_Respaldo_$datePart.json")
+              createBackupLauncher.launch("NexoContable_Respaldo_$datePart.zip")
             },
             enabled = !isBusy,
-            modifier = Modifier.fillMaxWidth().height(48.dp).testTag("export_backup_button"),
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("export_backup_button"),
           ) {
             Icon(Icons.Outlined.Backup, contentDescription = null)
             Spacer(Modifier.width(8.dp))
-            Text("Crear copia de seguridad completa")
+            Text("Crear copia de seguridad completa", textAlign = TextAlign.Center)
           }
 
           OutlinedButton(
-            onClick = { openBackupLauncher.launch(arrayOf("application/json", "*/*")) },
+            onClick = { openBackupLauncher.launch(arrayOf("application/zip", "application/json", "*/*")) },
             enabled = !isBusy,
-            modifier = Modifier.fillMaxWidth().height(48.dp).testTag("restore_backup_button"),
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("restore_backup_button"),
           ) {
             Icon(Icons.Outlined.Restore, contentDescription = null)
             Spacer(Modifier.width(8.dp))
-            Text("Restaurar desde archivo")
+            Text("Restaurar desde archivo", textAlign = TextAlign.Center)
           }
         }
       }
@@ -494,11 +503,12 @@ private fun LicenseTab(
             )
             OutlinedButton(
               onClick = { whatsappError = !openWhatsAppWithCode(context, requestedNumber) },
-              modifier = Modifier.fillMaxWidth().height(46.dp).testTag("license_whatsapp_button"),
+              contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+              modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("license_whatsapp_button"),
             ) {
               Icon(Icons.AutoMirrored.Outlined.Send, contentDescription = null, modifier = Modifier.size(18.dp))
               Spacer(Modifier.width(8.dp))
-              Text("Contactar por WhatsApp")
+              Text("Contactar por WhatsApp", textAlign = TextAlign.Center)
             }
             if (whatsappError) {
               Text(
@@ -570,7 +580,9 @@ private fun SettingsTab(
   isBusy: Boolean,
   onOpenLicenseTab: () -> Unit,
   printerMac: String?,
+  printerPaperWidthMm: Int,
   onSelectPrinter: (String?, () -> Unit) -> Unit,
+  onSelectPrinterPaperWidthMm: (Int) -> Unit,
   onPrintTestTicket: () -> Unit,
   onSaveSettings: (String, String, String, String, String, String, String, String) -> Unit,
   onChangePassword: (String, String, () -> Unit) -> Unit,
@@ -804,15 +816,16 @@ private fun SettingsTab(
           Text("Seguridad y Sesión", style = MaterialTheme.typography.titleMedium)
           OutlinedButton(
             onClick = { showPasswordDialog = true },
-            modifier = Modifier.fillMaxWidth().height(48.dp),
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
           ) {
             Icon(Icons.Outlined.Lock, contentDescription = null)
             Spacer(Modifier.width(8.dp))
-            Text("Cambiar contraseña / PIN administrador")
+            Text("Cambiar contraseña / PIN administrador", textAlign = TextAlign.Center)
           }
           OutlinedButton(
             onClick = onLogout,
-            modifier = Modifier.fillMaxWidth().height(48.dp).testTag("settings_logout_button"),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("settings_logout_button"),
           ) {
             Icon(Icons.AutoMirrored.Outlined.Logout, contentDescription = null, tint = nexo.loss)
             Spacer(Modifier.width(8.dp))
@@ -834,6 +847,21 @@ private fun SettingsTab(
             text = if (printerMac.isNullOrBlank()) "No hay impresora seleccionada." else "Impresora: $printerMac",
             style = MaterialTheme.typography.bodySmall,
           )
+          Text("Ancho del papel térmico:", style = MaterialTheme.typography.labelMedium)
+          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(
+              selected = printerPaperWidthMm < 80,
+              onClick = { onSelectPrinterPaperWidthMm(58) },
+              label = { Text("58 mm (32 col.)") },
+              modifier = Modifier.testTag("printer_width_58"),
+            )
+            FilterChip(
+              selected = printerPaperWidthMm >= 80,
+              onClick = { onSelectPrinterPaperWidthMm(80) },
+              label = { Text("80 mm (48 col.)") },
+              modifier = Modifier.testTag("printer_width_80"),
+            )
+          }
           val printers = bondedPrinters()
           if (printers.isEmpty()) {
             Text(
@@ -845,14 +873,22 @@ private fun SettingsTab(
             printers.forEach { (mac, name) ->
               OutlinedButton(
                 onClick = { onSelectPrinter(mac) {} },
-                modifier = Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
               ) {
-                Text(if (mac == printerMac) "$name (seleccionada)" else name)
+                Text(
+                  text = if (mac == printerMac) "$name (seleccionada)" else name,
+                  textAlign = TextAlign.Center,
+                )
               }
             }
           }
-          OutlinedButton(onClick = { onSelectPrinter(null) {} }, modifier = Modifier.fillMaxWidth()) {
-            Text("Desvincular impresora")
+          OutlinedButton(
+            onClick = { onSelectPrinter(null) {} },
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+          ) {
+            Text("Desvincular impresora", textAlign = TextAlign.Center)
           }
           Button(
             onClick = {
@@ -864,10 +900,14 @@ private fun SettingsTab(
                 showTestPreview = true
               }
             },
-            modifier = Modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
             enabled = !isBusy,
           ) {
-            Text("Imprimir ticket de prueba")
+            Text(
+              text = "Imprimir ticket de prueba ($printerPaperWidthMm mm)",
+              textAlign = TextAlign.Center,
+            )
           }
         }
       }
@@ -888,7 +928,8 @@ private fun SettingsTab(
           )
           OutlinedButton(
             onClick = { legalTab = 0; showLegalDialog = true },
-            modifier = Modifier.fillMaxWidth().height(46.dp).testTag("settings_about_button"),
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("settings_about_button"),
           ) {
             Icon(Icons.Outlined.Info, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(8.dp))
@@ -896,7 +937,8 @@ private fun SettingsTab(
           }
           OutlinedButton(
             onClick = { legalTab = 1; showLegalDialog = true },
-            modifier = Modifier.fillMaxWidth().height(46.dp).testTag("settings_privacy_button"),
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("settings_privacy_button"),
           ) {
             Icon(Icons.Outlined.Shield, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(8.dp))
@@ -1016,7 +1058,12 @@ private fun SettingsTab(
       icon = { Icon(Icons.Outlined.Info, contentDescription = null, tint = nexo.mediumBlue) },
       title = { Text("Nexo Contable — Información legal") },
       text = {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(
+          modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 260.dp, max = 440.dp),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
           ScrollableTabRow(selectedTabIndex = legalTab, edgePadding = 8.dp) {
             legalTabs.forEachIndexed { index, label ->
               Tab(
@@ -1029,7 +1076,10 @@ private fun SettingsTab(
           Text(
             text = legalText,
             style = MaterialTheme.typography.bodySmall,
-            modifier = Modifier.verticalScroll(rememberScrollState()),
+            modifier = Modifier
+              .fillMaxWidth()
+              .weight(1f)
+              .verticalScroll(rememberScrollState()),
           )
         }
       },
@@ -1040,10 +1090,10 @@ private fun SettingsTab(
   if (showTestPreview) {
     AlertDialog(
       onDismissRequest = { showTestPreview = false },
-      title = { Text("Vista previa del ticket") },
+      title = { Text("Vista previa del ticket ($printerPaperWidthMm mm)") },
       text = {
         Text(
-          text = TicketPrinter.testPreview(config),
+          text = TicketPrinter.testPreview(config, printerPaperWidthMm),
           style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
           modifier = Modifier.verticalScroll(rememberScrollState()),
         )

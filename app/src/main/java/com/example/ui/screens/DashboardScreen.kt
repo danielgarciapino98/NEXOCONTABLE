@@ -72,6 +72,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import com.example.ui.AuthGateState
 import com.example.ui.NexoAppState
+import com.example.ui.components.AutoShrinkSingleLineText
 import com.example.ui.components.BarChartDatum
 import com.example.ui.components.DonutSegment
 import com.example.ui.components.ClearTextButton
@@ -82,6 +83,7 @@ import com.example.ui.components.NativeBarChart
 import com.example.ui.components.NativeDonutBreakdownCard
 import com.example.ui.components.NexoLogoImage
 import com.example.ui.components.StatusPill
+import androidx.compose.ui.unit.sp
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalNexoColors
 
@@ -126,10 +128,10 @@ fun DashboardScreen(
     state.expenses.filter { it.expenseDate in fromMs..toMs }
   }
 
-  val salesTotal = periodSales.sumOf { it.sale.totalCents }
-  val grossProfit = periodSales.sumOf { it.sale.grossProfitCents }
-  val purchasesTotal = periodPurchases.sumOf { it.purchase.totalCents }
-  val expensesTotal = periodExpenses.sumOf { it.amountCents }
+  val salesTotal = remember(periodSales) { periodSales.sumOf { it.sale.netTotalCents } }
+  val grossProfit = remember(periodSales) { periodSales.sumOf { it.sale.netGrossProfitCents } }
+  val purchasesTotal = remember(periodPurchases) { periodPurchases.sumOf { it.purchase.totalCents } }
+  val expensesTotal = remember(periodExpenses) { periodExpenses.sumOf { it.amountCents } }
   val estimatedProfit = grossProfit - expensesTotal
   val availableCash = state.cashSummary.availableBalanceCents
   val physicalCash = state.cashSummary.physicalCashBalanceCents
@@ -173,12 +175,17 @@ fun DashboardScreen(
   val recentOps = remember(state.sales, state.purchases, state.expenses, sym, df) {
     val ops = mutableListOf<RecentOperationItem>()
     state.sales.take(6).forEach { s ->
+      val retTag = when {
+        s.sale.isFullyReturned -> " • Devuelta"
+        s.sale.hasReturns -> " • Dev. parcial"
+        else -> ""
+      }
       ops.add(
         RecentOperationItem(
-          title = "Venta ${s.sale.receiptNumber}",
+          title = "Venta ${s.sale.receiptNumber}$retTag",
           subtitle = "${s.items.size} prod. • ${s.sale.paymentMethod} • ${Formatters.formatDateTime(s.sale.timestamp, df)}",
-          amountFormatted = Formatters.formatMoney(s.sale.totalCents, sym, includeSign = true),
-          color = nexo.profit,
+          amountFormatted = Formatters.formatMoney(s.sale.netTotalCents, sym, includeSign = true),
+          color = if (s.sale.isFullyReturned) nexo.warning else nexo.profit,
           timestamp = s.sale.timestamp,
         )
       )
@@ -213,61 +220,6 @@ fun DashboardScreen(
     contentPadding = PaddingValues(16.dp),
     verticalArrangement = Arrangement.spacedBy(14.dp),
   ) {
-    item {
-      Card(
-        shape = MaterialTheme.shapes.medium,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)),
-      ) {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            Text("Turno de trabajo", style = MaterialTheme.typography.titleMedium)
-            StatusPill(
-              text = if (activeShift != null) "Abierto" else "Cerrado",
-              color = if (activeShift != null) nexo.profit else MaterialTheme.colorScheme.onSurfaceVariant,
-              containerColor = if (activeShift != null) nexo.profitContainer else MaterialTheme.colorScheme.surface,
-            )
-          }
-          if (activeShift != null) {
-            Text(
-              text = "Turno #${activeShift.id} • ${Formatters.formatDateTime(activeShift.openedAt, df)}",
-              style = MaterialTheme.typography.bodySmall,
-            )
-            Text(
-              text = "Efectivo inicial: ${Formatters.formatMoney(activeShift.openingCashCents, sym)}",
-              style = MaterialTheme.typography.bodySmall,
-            )
-            if (state.licenseStatus.canWrite) {
-              Button(
-                onClick = onCloseShiftRequested,
-                modifier = Modifier.fillMaxWidth().height(48.dp).testTag("dashboard_close_shift_button"),
-              ) { Text("Cerrar turno") }
-            }
-          } else {
-            Text(
-              text = "Abre un turno para poder registrar ventas, gastos y entradas.",
-              style = MaterialTheme.typography.bodySmall,
-            )
-            if (state.licenseStatus.canWrite) {
-              Button(
-                onClick = { showOpenShift = true },
-                modifier = Modifier.fillMaxWidth().height(48.dp).testTag("dashboard_open_shift_button"),
-              ) { Text("Abrir turno") }
-            }
-            if (workShifts.any { it.closedAt != null }) {
-              OutlinedButton(
-                onClick = onCloseShiftRequested,
-                modifier = Modifier.fillMaxWidth().height(48.dp).testTag("dashboard_shift_history_button"),
-              ) { Text("Historial de turnos") }
-            }
-          }
-        }
-      }
-    }
-
     // Top Brand + Business Header
     item {
       Surface(
@@ -332,6 +284,62 @@ fun DashboardScreen(
               contentDescription = "Cerrar sesión",
               tint = Color.White,
             )
+          }
+        }
+      }
+    }
+
+    // Work Shift Card directly below top header
+    item {
+      Card(
+        shape = MaterialTheme.shapes.medium,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)),
+      ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Text("Turno de trabajo", style = MaterialTheme.typography.titleMedium)
+            StatusPill(
+              text = if (activeShift != null) "Abierto" else "Cerrado",
+              color = if (activeShift != null) nexo.profit else MaterialTheme.colorScheme.onSurfaceVariant,
+              containerColor = if (activeShift != null) nexo.profitContainer else MaterialTheme.colorScheme.surface,
+            )
+          }
+          if (activeShift != null) {
+            Text(
+              text = "Turno #${activeShift.id} • ${Formatters.formatDateTime(activeShift.openedAt, df)}",
+              style = MaterialTheme.typography.bodySmall,
+            )
+            Text(
+              text = "Efectivo inicial: ${Formatters.formatMoney(activeShift.openingCashCents, sym)}",
+              style = MaterialTheme.typography.bodySmall,
+            )
+            if (state.licenseStatus.canWrite) {
+              Button(
+                onClick = onCloseShiftRequested,
+                modifier = Modifier.fillMaxWidth().height(48.dp).testTag("dashboard_close_shift_button"),
+              ) { Text("Cerrar turno") }
+            }
+          } else {
+            Text(
+              text = "Abre un turno para poder registrar ventas, gastos y entradas.",
+              style = MaterialTheme.typography.bodySmall,
+            )
+            if (state.licenseStatus.canWrite) {
+              Button(
+                onClick = { showOpenShift = true },
+                modifier = Modifier.fillMaxWidth().height(48.dp).testTag("dashboard_open_shift_button"),
+              ) { Text("Abrir turno") }
+            }
+            if (workShifts.any { it.closedAt != null }) {
+              OutlinedButton(
+                onClick = onCloseShiftRequested,
+                modifier = Modifier.fillMaxWidth().height(48.dp).testTag("dashboard_shift_history_button"),
+              ) { Text("Historial de turnos") }
+            }
           }
         }
       }
@@ -449,13 +457,12 @@ fun DashboardScreen(
                   maxLines = 1,
                   overflow = TextOverflow.Ellipsis,
                 )
-                Text(
+                AutoShrinkSingleLineText(
                   text = Formatters.formatMoney(physicalCash, sym),
                   style = MaterialTheme.typography.labelLarge,
                   fontWeight = FontWeight.Bold,
                   color = if (physicalCash >= 0L) nexo.profit else nexo.loss,
-                  maxLines = 1,
-                  overflow = TextOverflow.Ellipsis,
+                  minFontSize = 9.sp,
                 )
               }
               Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -466,13 +473,12 @@ fun DashboardScreen(
                   maxLines = 1,
                   overflow = TextOverflow.Ellipsis,
                 )
-                Text(
+                AutoShrinkSingleLineText(
                   text = Formatters.formatMoney(digitalAndBank, sym),
                   style = MaterialTheme.typography.labelLarge,
                   fontWeight = FontWeight.Bold,
                   color = nexo.mediumBlue,
-                  maxLines = 1,
-                  overflow = TextOverflow.Ellipsis,
+                  minFontSize = 9.sp,
                 )
               }
               if (accountsPayableAll > 0L) {
@@ -484,13 +490,12 @@ fun DashboardScreen(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                   )
-                  Text(
+                  AutoShrinkSingleLineText(
                     text = Formatters.formatMoney(accountsPayableAll, sym),
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.Bold,
                     color = nexo.loss,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                    minFontSize = 9.sp,
                   )
                 }
               }

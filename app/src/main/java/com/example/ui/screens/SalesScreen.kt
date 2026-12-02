@@ -9,6 +9,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -16,16 +17,20 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.PointOfSale
 import androidx.compose.material.icons.outlined.QrCodeScanner
@@ -37,15 +42,22 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -65,8 +77,12 @@ import com.example.core.TicketPrinter
 import com.example.data.local.PaymentMethod
 import com.example.data.local.ProductEntity
 import com.example.data.local.SaleWithItems
+import com.example.data.local.WorkShiftEntity
+import com.example.data.repository.SaleReturnLine
 import com.example.ui.NexoAppState
+import com.example.ui.NexoViewModel
 import com.example.ui.SaleCartEntry
+import com.example.ui.SaleCartTab
 import com.example.ui.components.BarcodeScannerDialog
 import com.example.ui.components.ClearTextButton
 import com.example.ui.components.EmptyStateCard
@@ -76,12 +92,19 @@ import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalNexoColors
 import kotlin.math.roundToLong
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SalesScreen(
   state: NexoAppState,
   cart: List<SaleCartEntry>,
   lastCompletedSale: SaleWithItems?,
   isBusy: Boolean,
+  saleCartTabs: List<SaleCartTab> = emptyList(),
+  activeSaleCartIndex: Int = 0,
+  printerPaperWidthMm: Int = 58,
+  onSelectSaleCart: (Int) -> Unit = {},
+  onCreateSaleCart: () -> Unit = {},
+  onCloseSaleCart: (Int) -> Unit = {},
   onAddToCart: (ProductEntity) -> Unit,
   onAddToCartWithQty: (ProductEntity, Double) -> Boolean = { p, _ -> onAddToCart(p); true },
   onUpdateCartQty: (Long, Double) -> Unit,
@@ -103,6 +126,14 @@ fun SalesScreen(
   onPrintTicket: (SaleWithItems) -> Unit,
   onBarcodeNotFoundCreateProduct: (String) -> Unit = {},
   onMessage: (String) -> Unit = {},
+  activeShift: WorkShiftEntity? = null,
+  onProcessSaleReturn: (
+    saleId: Long,
+    returnLines: List<SaleReturnLine>,
+    refundMethod: PaymentMethod,
+    reason: String,
+    onDone: () -> Unit,
+  ) -> Unit = { _, _, _, _, _ -> },
 ) {
   val nexo = LocalNexoColors.current
   val sym = state.config?.currencySymbol ?: "CUP "
@@ -118,15 +149,36 @@ fun SalesScreen(
   var selectedTab by remember { mutableIntStateOf(0) }
   var productSearch by remember { mutableStateOf("") }
   var showCheckoutDialog by remember { mutableStateOf(false) }
+  var showCartSheet by remember { mutableStateOf(false) }
   var editingQtyEntry by remember { mutableStateOf<SaleCartEntry?>(null) }
   var showPosScanner by remember { mutableStateOf(false) }
   var showTicketPreview by remember { mutableStateOf(false) }
+  var returnDialogTarget by remember { mutableStateOf<SaleWithItems?>(null) }
+
+  val (shiftCashAvailableCents, shiftTransferAvailableCents) = remember(activeShift, state.cashMovements) {
+    if (activeShift == null) {
+      0L to 0L
+    } else {
+      var cashAvail = activeShift.openingCashCents
+      var transferAvail = 0L
+      for (m in state.cashMovements) {
+        if (m.shiftId == activeShift.id) {
+          val signed = if (m.isIncome) m.amountCents else -m.amountCents
+          when (m.paymentChannel) {
+            PaymentMethod.CASH.label -> cashAvail += signed
+            PaymentMethod.TRANSFER.label, PaymentMethod.TRANSFERMOVIL.label -> transferAvail += signed
+          }
+        }
+      }
+      cashAvail.coerceAtLeast(0L) to transferAvail.coerceAtLeast(0L)
+    }
+  }
 
   val filteredProducts = remember(state.products, productSearch) {
     val q = productSearch.trim().lowercase()
     state.products.filter { p ->
       p.stock > 0.0 && (q.isEmpty() || p.name.lowercase().contains(q) || p.code.lowercase().contains(q))
-    }.distinctBy { it.id }
+    }.distinctBy { it.id }.sortedBy { it.name.lowercase() }
   }
 
   val cartSubtotalCents = remember(cart) {
@@ -153,12 +205,76 @@ fun SalesScreen(
     }
 
     if (selectedTab == 0) {
-      Column(modifier = Modifier.fillMaxSize()) {
+      Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
-          modifier = Modifier.weight(1f),
-          contentPadding = PaddingValues(16.dp),
+          modifier = Modifier.fillMaxSize(),
+          contentPadding = PaddingValues(
+            start = 16.dp,
+            end = 16.dp,
+            top = 12.dp,
+            bottom = if (cart.isNotEmpty()) 112.dp else 16.dp,
+          ),
           verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+          if (saleCartTabs.isNotEmpty()) {
+            item {
+              LazyRow(
+                modifier = Modifier.fillMaxWidth().testTag("pos_cart_tabs_row"),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                itemsIndexed(saleCartTabs, key = { _, tab -> tab.id }) { index, tab ->
+                  val isActive = index == activeSaleCartIndex
+                  val itemCount = tab.items.size
+                  FilterChip(
+                    selected = isActive,
+                    onClick = { onSelectSaleCart(index) },
+                    label = {
+                      Text(
+                        text = if (itemCount > 0) "${tab.label} ($itemCount)" else tab.label,
+                        maxLines = 1,
+                        softWrap = false,
+                      )
+                    },
+                    trailingIcon = if (saleCartTabs.size > 1) {
+                      {
+                        IconButton(
+                          onClick = { onCloseSaleCart(index) },
+                          modifier = Modifier.size(20.dp),
+                        ) {
+                          Icon(
+                            imageVector = Icons.Outlined.Close,
+                            contentDescription = "Cerrar ${tab.label}",
+                            modifier = Modifier.size(14.dp),
+                          )
+                        }
+                      }
+                    } else null,
+                    colors = FilterChipDefaults.filterChipColors(
+                      selectedContainerColor = nexo.mediumBlue,
+                      selectedLabelColor = androidx.compose.ui.graphics.Color.White,
+                      selectedTrailingIconColor = androidx.compose.ui.graphics.Color.White,
+                    ),
+                    modifier = Modifier.testTag("pos_cart_tab_$index"),
+                  )
+                }
+                if (saleCartTabs.size < NexoViewModel.MAX_SALE_CARTS) {
+                  item {
+                    OutlinedButton(
+                      onClick = onCreateSaleCart,
+                      contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                      modifier = Modifier.height(36.dp).testTag("pos_add_cart_button"),
+                    ) {
+                      Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                      Spacer(Modifier.width(4.dp))
+                      Text("Nuevo", maxLines = 1, softWrap = false)
+                    }
+                  }
+                }
+              }
+            }
+          }
+
           item {
             OutlinedTextField(
               value = productSearch,
@@ -181,102 +297,9 @@ fun SalesScreen(
             )
           }
 
-          if (cart.isNotEmpty()) {
-            item {
-              Card(
-                shape = MaterialTheme.shapes.medium,
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)),
-                border = BorderStroke(1.dp, nexo.mediumBlue.copy(alpha = 0.35f)),
-              ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                  Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                  ) {
-                    Text(
-                      text = "Carrito (${cart.size} productos)",
-                      style = MaterialTheme.typography.titleSmall,
-                      color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    TextButton(onClick = onClearCart) { Text("Vaciar") }
-                  }
-
-                  cart.forEach { entry ->
-                    val lineTotal = (entry.product.salePriceCents.toDouble() * entry.quantity).roundToLong()
-                    Column(
-                      modifier = Modifier.fillMaxWidth(),
-                      verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                      Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                      ) {
-                        Text(
-                          text = entry.product.name,
-                          style = MaterialTheme.typography.bodyMedium,
-                          fontWeight = FontWeight.SemiBold,
-                          maxLines = 1,
-                          overflow = TextOverflow.Ellipsis,
-                          modifier = Modifier.weight(1f),
-                        )
-                        IconButton(
-                          onClick = { onRemoveFromCart(entry.product.id) },
-                          modifier = Modifier.size(36.dp),
-                        ) {
-                          Icon(Icons.Outlined.DeleteOutline, contentDescription = "Quitar", tint = nexo.loss)
-                        }
-                      }
-                      Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                      ) {
-                        Text(
-                          text = "${Formatters.formatMoney(entry.product.salePriceCents, sym)} c/u • ${Formatters.formatMoney(lineTotal, sym)}",
-                          style = MaterialTheme.typography.bodySmall,
-                          color = MaterialTheme.colorScheme.onSurfaceVariant,
-                          maxLines = 1,
-                          overflow = TextOverflow.Ellipsis,
-                          modifier = Modifier.weight(1f).padding(end = 8.dp),
-                        )
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                          IconButton(
-                            onClick = { onUpdateCartQty(entry.product.id, entry.quantity - 1.0) },
-                            modifier = Modifier.size(36.dp),
-                          ) {
-                            Icon(Icons.Outlined.Remove, contentDescription = "Restar cantidad")
-                          }
-                          Surface(
-                            onClick = { editingQtyEntry = entry },
-                            shape = MaterialTheme.shapes.extraSmall,
-                            color = MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(1.dp, nexo.cardBorder),
-                          ) {
-                            Text(
-                              text = Formatters.formatQuantity(entry.quantity),
-                              style = MaterialTheme.typography.titleSmall,
-                              modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                            )
-                          }
-                          IconButton(
-                            onClick = { onUpdateCartQty(entry.product.id, entry.quantity + 1.0) },
-                            modifier = Modifier.size(36.dp),
-                          ) {
-                            Icon(Icons.Outlined.Add, contentDescription = "Sumar cantidad")
-                          }
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          }
-
           item {
             Text(
-              text = "Catálogo disponible",
+              text = "Catálogo disponible (${filteredProducts.size})",
               style = MaterialTheme.typography.titleSmall,
               color = MaterialTheme.colorScheme.onBackground,
             )
@@ -293,6 +316,7 @@ fun SalesScreen(
           } else {
             items(filteredProducts, key = { it.id }) { product ->
               val hasStock = product.stock > 0.0
+              val inActiveCartQty = cart.firstOrNull { it.product.id == product.id }?.quantity ?: 0.0
               Card(
                 shape = MaterialTheme.shapes.small,
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -307,20 +331,34 @@ fun SalesScreen(
                   ProductThumbnail(
                     imagePath = product.imagePath,
                     contentDescription = "Foto de ${product.name}",
-                    size = 44.dp,
+                    size = 46.dp,
                   )
                   Spacer(Modifier.width(10.dp))
-                  Column(modifier = Modifier.weight(1f)) {
+                  Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                  ) {
                     Text(
-                      text = "${product.code} • ${product.name}",
+                      text = product.name,
                       style = MaterialTheme.typography.titleSmall,
+                      fontWeight = FontWeight.SemiBold,
+                      maxLines = 2,
+                      overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                      text = product.code,
+                      style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                      color = nexo.mediumBlue,
                       maxLines = 1,
                       overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                      text = "Precio: ${Formatters.formatMoney(product.salePriceCents, sym)} • Stock: ${Formatters.formatQuantity(product.stock)}",
+                      text = "Precio: ${Formatters.formatMoney(product.salePriceCents, sym)} • Stock: ${Formatters.formatQuantity(product.stock)}" +
+                        if (inActiveCartQty > 0.0) " • En carrito: ${Formatters.formatQuantity(inActiveCartQty)}" else "",
                       style = MaterialTheme.typography.bodySmall,
                       color = if (hasStock) MaterialTheme.colorScheme.onSurfaceVariant else nexo.loss,
+                      maxLines = 2,
+                      overflow = TextOverflow.Ellipsis,
                     )
                   }
                   Spacer(Modifier.width(8.dp))
@@ -328,7 +366,7 @@ fun SalesScreen(
                     onClick = { onAddToCart(product) },
                     enabled = canWrite && hasStock,
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                    modifier = Modifier.testTag("add_to_cart_${product.code}"),
+                    modifier = Modifier.heightIn(min = 44.dp).testTag("add_to_cart_${product.code}"),
                   ) {
                     Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(4.dp))
@@ -340,39 +378,47 @@ fun SalesScreen(
           }
         }
 
-        // Sticky POS Checkout Bar
+        // Floating Bottom Cart Bar (keeps full catalog scrollable and unobstructed)
         if (cart.isNotEmpty()) {
           Card(
-            shape = MaterialTheme.shapes.medium,
+            shape = MaterialTheme.shapes.large,
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            elevation = CardDefaults.cardElevation(defaultElevation = 8.dp),
+            border = BorderStroke(1.dp, nexo.mediumBlue.copy(alpha = 0.35f)),
+            elevation = CardDefaults.cardElevation(defaultElevation = 10.dp),
             modifier = Modifier
+              .align(Alignment.BottomCenter)
               .fillMaxWidth()
-              .padding(12.dp),
+              .padding(horizontal = 12.dp, vertical = 10.dp),
           ) {
             Row(
               modifier = Modifier
                 .fillMaxWidth()
-                .padding(14.dp),
+                .padding(horizontal = 12.dp, vertical = 10.dp),
               verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.SpaceBetween,
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-              Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                Text(
-                  text = "Subtotal: ${Formatters.formatMoney(cartSubtotalCents, sym)}",
-                  style = MaterialTheme.typography.titleMedium,
-                  fontWeight = FontWeight.Bold,
-                  maxLines = 1,
-                  overflow = TextOverflow.Ellipsis,
-                )
-                val estGross = cartSubtotalCents - cartCostCents
-                Text(
-                  text = "Ganancia bruta est.: ${Formatters.formatMoney(estGross, sym)}",
-                  style = MaterialTheme.typography.bodySmall,
-                  color = if (estGross >= 0L) nexo.profit else nexo.loss,
-                  maxLines = 1,
-                  overflow = TextOverflow.Ellipsis,
-                )
+              OutlinedButton(
+                onClick = { showCartSheet = true },
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("pos_open_cart_button"),
+              ) {
+                Icon(Icons.Outlined.ShoppingCart, contentDescription = "Ver carrito", modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                  Text(
+                    text = "Carrito (${cart.size})",
+                    style = MaterialTheme.typography.labelLarge,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                  Text(
+                    text = Formatters.formatMoney(cartSubtotalCents, sym),
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                }
               }
               Button(
                 onClick = { showCheckoutDialog = true },
@@ -427,11 +473,20 @@ fun SalesScreen(
                     modifier = Modifier.weight(1f),
                   )
                   Spacer(Modifier.width(8.dp))
-                  StatusPill(
-                    text = s.paymentMethod,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                  )
+                  Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (s.hasReturns) {
+                      StatusPill(
+                        text = if (s.isFullyReturned) "Devuelta" else "Dev. parcial",
+                        color = nexo.loss,
+                        containerColor = nexo.lossContainer,
+                      )
+                    }
+                    StatusPill(
+                      text = s.paymentMethod,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
+                      containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                    )
+                  }
                 }
                 Row(
                   modifier = Modifier.fillMaxWidth(),
@@ -442,16 +497,25 @@ fun SalesScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                   )
-                  Text(
-                    text = Formatters.formatMoney(s.totalCents, saleSym),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                  )
+                  Column(horizontalAlignment = Alignment.End) {
+                    Text(
+                      text = Formatters.formatMoney(s.netTotalCents, saleSym),
+                      style = MaterialTheme.typography.titleMedium,
+                      fontWeight = FontWeight.Bold,
+                    )
+                    if (s.hasReturns) {
+                      Text(
+                        text = "Orig: ${Formatters.formatMoney(s.totalCents, saleSym)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = nexo.loss,
+                      )
+                    }
+                  }
                 }
                 Text(
-                  text = "Costo: ${Formatters.formatMoney(s.totalCostCents, saleSym)}  •  Ganancia bruta: ${Formatters.formatMoney(s.grossProfitCents, saleSym)}",
+                  text = "Costo: ${Formatters.formatMoney(s.netCostCents, saleSym)}  •  Ganancia bruta: ${Formatters.formatMoney(s.netGrossProfitCents, saleSym)}",
                   style = MaterialTheme.typography.labelSmall,
-                  color = if (s.grossProfitCents >= 0L) nexo.profit else nexo.loss,
+                  color = if (s.netGrossProfitCents >= 0L) nexo.profit else nexo.loss,
                 )
               }
             }
@@ -507,6 +571,163 @@ fun SalesScreen(
     )
   }
 
+  if (showCartSheet && cart.isNotEmpty()) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val activeLabel = saleCartTabs.getOrNull(activeSaleCartIndex)?.label ?: "Carrito"
+    val estGross = cartSubtotalCents - cartCostCents
+    ModalBottomSheet(
+      onDismissRequest = { showCartSheet = false },
+      sheetState = sheetState,
+    ) {
+      Column(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+      ) {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Text(
+            text = "$activeLabel (${cart.size} productos)",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+          )
+          TextButton(
+            onClick = {
+              onClearCart()
+              showCartSheet = false
+            },
+          ) { Text("Vaciar") }
+        }
+        LazyColumn(
+          modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(max = 360.dp),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          items(cart, key = { it.product.id }) { entry ->
+            val lineTotal = (entry.product.salePriceCents.toDouble() * entry.quantity).roundToLong()
+            Card(
+              shape = MaterialTheme.shapes.small,
+              colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)),
+              border = BorderStroke(1.dp, nexo.cardBorder),
+            ) {
+              Column(
+                modifier = Modifier.fillMaxWidth().padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+              ) {
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  verticalAlignment = Alignment.CenterVertically,
+                ) {
+                  Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                      text = entry.product.name,
+                      style = MaterialTheme.typography.bodyMedium,
+                      fontWeight = FontWeight.SemiBold,
+                      maxLines = 2,
+                      overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                      text = entry.product.code,
+                      style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                      color = nexo.mediumBlue,
+                    )
+                  }
+                  IconButton(
+                    onClick = {
+                      onRemoveFromCart(entry.product.id)
+                      if (cart.size <= 1) showCartSheet = false
+                    },
+                    modifier = Modifier.size(40.dp),
+                  ) {
+                    Icon(Icons.Outlined.DeleteOutline, contentDescription = "Quitar", tint = nexo.loss)
+                  }
+                }
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                  Text(
+                    text = "${Formatters.formatMoney(entry.product.salePriceCents, sym)} c/u • ${Formatters.formatMoney(lineTotal, sym)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f).padding(end = 8.dp),
+                  )
+                  Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                      onClick = {
+                        onUpdateCartQty(entry.product.id, entry.quantity - 1.0)
+                        if (entry.quantity <= 1.0 && cart.size <= 1) showCartSheet = false
+                      },
+                      modifier = Modifier.size(40.dp),
+                    ) {
+                      Icon(Icons.Outlined.Remove, contentDescription = "Restar cantidad")
+                    }
+                    Surface(
+                      onClick = { editingQtyEntry = entry },
+                      shape = MaterialTheme.shapes.extraSmall,
+                      color = MaterialTheme.colorScheme.surface,
+                      border = BorderStroke(1.dp, nexo.cardBorder),
+                    ) {
+                      Text(
+                        text = Formatters.formatQuantity(entry.quantity),
+                        style = MaterialTheme.typography.titleSmall,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                      )
+                    }
+                    IconButton(
+                      onClick = { onUpdateCartQty(entry.product.id, entry.quantity + 1.0) },
+                      modifier = Modifier.size(40.dp),
+                    ) {
+                      Icon(Icons.Outlined.Add, contentDescription = "Sumar cantidad")
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+        HorizontalDivider()
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Column {
+            Text(
+              text = "Subtotal: ${Formatters.formatMoney(cartSubtotalCents, sym)}",
+              style = MaterialTheme.typography.titleMedium,
+              fontWeight = FontWeight.Bold,
+            )
+            Text(
+              text = "Ganancia bruta est.: ${Formatters.formatMoney(estGross, sym)}",
+              style = MaterialTheme.typography.bodySmall,
+              color = if (estGross >= 0L) nexo.profit else nexo.loss,
+            )
+          }
+          Button(
+            onClick = {
+              showCartSheet = false
+              showCheckoutDialog = true
+            },
+            enabled = canWrite && !isBusy,
+            modifier = Modifier.height(48.dp),
+          ) {
+            Icon(Icons.Outlined.PointOfSale, contentDescription = null)
+            Spacer(Modifier.width(6.dp))
+            Text("Cobrar")
+          }
+        }
+        Spacer(Modifier.height(12.dp))
+      }
+    }
+  }
+
   lastCompletedSale?.let { sale ->
     SaleReceiptDialog(
       saleWithItems = sale,
@@ -517,6 +738,25 @@ fun SalesScreen(
       onSharePdf = { onShareReceiptPdf(sale) },
       onPrintPdf = { onPrintReceiptPdf(context, sale) },
       onPrintTicket = { showTicketPreview = true },
+      canRecordReturn = canWrite,
+      onRequestReturn = { returnDialogTarget = sale },
+    )
+  }
+
+  returnDialogTarget?.let { target ->
+    SaleReturnDialog(
+      saleWithItems = target,
+      currencySymbol = sym,
+      isShiftOpen = activeShift != null,
+      shiftCashAvailableCents = shiftCashAvailableCents,
+      shiftTransferAvailableCents = shiftTransferAvailableCents,
+      isBusy = isBusy,
+      onDismiss = { returnDialogTarget = null },
+      onConfirmReturn = { lines, method, reason ->
+        onProcessSaleReturn(target.sale.id, lines, method, reason) {
+          returnDialogTarget = null
+        }
+      },
     )
   }
 
@@ -525,10 +765,10 @@ fun SalesScreen(
     val config = state.config
     AlertDialog(
       onDismissRequest = { showTicketPreview = false },
-      title = { Text("Vista previa del ticket") },
+      title = { Text("Vista previa del ticket (${printerPaperWidthMm} mm)") },
       text = {
         Text(
-          text = if (config != null) TicketPrinter.salePreview(sale, config) else "Sin configuración de negocio",
+          text = if (config != null) TicketPrinter.salePreview(sale, config, printerPaperWidthMm) else "Sin configuración de negocio",
           style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
           modifier = Modifier.verticalScroll(rememberScrollState()),
         )

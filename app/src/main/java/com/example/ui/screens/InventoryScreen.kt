@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import android.graphics.Bitmap
 import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -23,6 +24,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Category
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FactCheck
 import androidx.compose.material.icons.outlined.Inventory2
@@ -63,6 +65,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.core.Formatters
+import com.example.core.ProductMetadataCodec
 import com.example.data.local.MovementType
 import com.example.data.local.ProductEntity
 import com.example.ui.NexoAppState
@@ -115,6 +118,12 @@ fun InventoryScreen(
     onDone: () -> Unit,
   ) -> Unit,
   onVerifyAdminPassword: suspend (String) -> Boolean,
+  onDecodeCropBitmapFromUri: (suspend (Uri) -> Result<Bitmap>)? = null,
+  onDecodeCropBitmapFromFile: (suspend (File) -> Result<Bitmap>)? = null,
+  onSaveCroppedBitmap: ((Bitmap, (String) -> Unit) -> Unit)? = null,
+  onAddCategory: (String, () -> Unit) -> Unit = { _, cb -> cb() },
+  onRenameCategory: (String, String, () -> Unit) -> Unit = { _, _, cb -> cb() },
+  onRemoveCategory: (String, () -> Unit) -> Unit = { _, cb -> cb() },
 ) {
   val nexo = LocalNexoColors.current
   val sym = state.config?.currencySymbol ?: "CUP "
@@ -134,6 +143,7 @@ fun InventoryScreen(
   var adjustTargetProduct by remember { mutableStateOf<ProductEntity?>(null) }
   var menuProduct by remember { mutableStateOf<ProductEntity?>(null) }
   var showSearchScanner by remember { mutableStateOf(false) }
+  var showCategoriesDialog by remember { mutableStateOf(false) }
   var hideScannedDialog by remember { mutableStateOf(false) }
   LaunchedEffect(scannedProduct) {
     if (scannedProduct != null) hideScannedDialog = false
@@ -149,8 +159,19 @@ fun InventoryScreen(
     }
   }
 
-  val categories = remember(state.products) {
-    listOf("Todas") + state.products.map { it.category }.distinct().sorted()
+  val mergedCategoryNames = remember(state.savedCategories, state.products) {
+    (listOf("General") + state.savedCategories + state.products.map { it.category })
+      .map { it.trim() }
+      .filter { it.isNotEmpty() }
+      .distinctBy { it.lowercase() }
+      .sortedWith(
+        compareBy<String> { !it.equals("General", ignoreCase = true) }
+          .thenBy { it.lowercase() }
+      )
+  }
+
+  val categories = remember(mergedCategoryNames) {
+    listOf("Todas") + mergedCategoryNames
   }
 
   val filteredProducts = remember(state.products, searchQuery, selectedCategory, lowStockOnly) {
@@ -160,10 +181,10 @@ fun InventoryScreen(
         p.name.lowercase().contains(q) ||
         p.code.lowercase().contains(q) ||
         p.category.lowercase().contains(q)
-      val matchCat = selectedCategory == "Todas" || p.category == selectedCategory
+      val matchCat = selectedCategory == "Todas" || p.category.equals(selectedCategory, ignoreCase = true)
       val matchLow = !lowStockOnly || p.stock <= p.minStock
       matchQuery && matchCat && matchLow
-    }
+    }.sortedBy { it.name.lowercase() }
   }
 
   val totalCostValue = remember(state.products) {
@@ -285,7 +306,17 @@ fun InventoryScreen(
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState()),
               horizontalArrangement = Arrangement.spacedBy(8.dp),
+              verticalAlignment = Alignment.CenterVertically,
             ) {
+              if (canWrite) {
+                FilterChip(
+                  selected = showCategoriesDialog,
+                  onClick = { showCategoriesDialog = true },
+                  leadingIcon = { Icon(Icons.Outlined.Category, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                  label = { Text("Categorías") },
+                  modifier = Modifier.testTag("inventory_manage_categories_button"),
+                )
+              }
               FilterChip(
                 selected = lowStockOnly,
                 onClick = { lowStockOnly = !lowStockOnly },
@@ -338,6 +369,7 @@ fun InventoryScreen(
                     )
                     Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
+                      val (unitLabel, cleanNotes) = ProductMetadataCodec.extractUnitAndDescription(product.description)
                       Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                           text = product.code,
@@ -346,7 +378,7 @@ fun InventoryScreen(
                         )
                         Spacer(Modifier.width(8.dp))
                         Text(
-                          text = product.category,
+                          text = "${product.category} • $unitLabel",
                           style = MaterialTheme.typography.labelSmall,
                           color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -357,9 +389,9 @@ fun InventoryScreen(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                       )
-                      if (product.description.isNotBlank()) {
+                      if (cleanNotes.isNotBlank()) {
                         Text(
-                          text = product.description,
+                          text = cleanNotes,
                           style = MaterialTheme.typography.bodySmall,
                           color = MaterialTheme.colorScheme.onSurfaceVariant,
                           maxLines = 1,
@@ -499,6 +531,11 @@ fun InventoryScreen(
       onCreateTempCameraUri = onCreateTempCameraUri,
       onSaveProductImageUri = onSaveProductImageUri,
       onSaveProductImageFile = onSaveProductImageFile,
+      availableCategories = mergedCategoryNames,
+      onCreateCategory = onAddCategory,
+      onDecodeCropBitmapFromUri = onDecodeCropBitmapFromUri,
+      onDecodeCropBitmapFromFile = onDecodeCropBitmapFromFile,
+      onSaveCroppedBitmap = onSaveCroppedBitmap,
       onDismiss = {
         showCreateDialog = false
         editingProduct = null
@@ -525,6 +562,32 @@ fun InventoryScreen(
       },
     )
     }
+  }
+
+  if (showCategoriesDialog) {
+    ManageCategoriesDialog(
+      categories = state.savedCategories,
+      products = state.products,
+      isBusy = isBusy,
+      onAddCategory = onAddCategory,
+      onRenameCategory = { oldName, newName, done ->
+        onRenameCategory(oldName, newName) {
+          if (selectedCategory.equals(oldName, ignoreCase = true)) {
+            selectedCategory = newName
+          }
+          done()
+        }
+      },
+      onRemoveCategory = { catName, done ->
+        onRemoveCategory(catName) {
+          if (selectedCategory.equals(catName, ignoreCase = true)) {
+            selectedCategory = "Todas"
+          }
+          done()
+        }
+      },
+      onDismiss = { showCategoriesDialog = false },
+    )
   }
 
   movementTargetProduct?.let { target ->

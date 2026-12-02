@@ -19,7 +19,7 @@ class AppContainer(application: Application) {
   val repository: NexoRepository by lazy {
     NexoRepository(database, sessionPreferences, licenseVerifier, licenseVault)
   }
-  val backupManager: BackupManager by lazy { BackupManager(database, imageStore) }
+  val backupManager: BackupManager by lazy { BackupManager(database, imageStore, application) }
   val pdfGenerator: PdfGenerator by lazy { PdfGenerator(application) }
 }
 

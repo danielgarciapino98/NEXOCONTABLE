@@ -9,6 +9,9 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.core.app.ActivityCompat
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
@@ -178,13 +181,17 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
   val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
   val period by viewModel.dashboardPeriod.collectAsStateWithLifecycle()
   val saleCart by viewModel.saleCart.collectAsStateWithLifecycle()
+  val saleCartTabs by viewModel.saleCartTabs.collectAsStateWithLifecycle()
+  val activeSaleCartIndex by viewModel.activeSaleCartIndex.collectAsStateWithLifecycle()
   val purchaseCart by viewModel.purchaseCart.collectAsStateWithLifecycle()
   val lastCompletedSale by viewModel.lastCompletedSale.collectAsStateWithLifecycle()
+  val lastCompletedPurchase by viewModel.lastCompletedPurchase.collectAsStateWithLifecycle()
   val pendingBackupPreview by viewModel.pendingBackupPreview.collectAsStateWithLifecycle()
   val licenseReserve by viewModel.licenseReserve.collectAsStateWithLifecycle()
   val activeShift by viewModel.activeShift.collectAsStateWithLifecycle()
   val workShifts by viewModel.workShifts.collectAsStateWithLifecycle()
   val printerMac by viewModel.ticketPrinterMac.collectAsStateWithLifecycle()
+  val printerPaperWidthMm by viewModel.printerPaperWidthMm.collectAsStateWithLifecycle()
   val scannedInventoryProduct by viewModel.scannedInventoryProduct.collectAsStateWithLifecycle()
   val scannedCloseProduct by viewModel.scannedCloseProduct.collectAsStateWithLifecycle()
   val scannedProductCode by viewModel.scannedProductCode.collectAsStateWithLifecycle()
@@ -342,6 +349,10 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
               NavHost(
                 navController = navController,
                 startDestination = NexoRoutes.DASHBOARD,
+                enterTransition = { fadeIn(animationSpec = tween(110)) },
+                exitTransition = { fadeOut(animationSpec = tween(80)) },
+                popEnterTransition = { fadeIn(animationSpec = tween(110)) },
+                popExitTransition = { fadeOut(animationSpec = tween(80)) },
                 modifier = Modifier.weight(1f).fillMaxSize(),
               ) {
                 composable(NexoRoutes.DASHBOARD) {
@@ -377,6 +388,12 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
                     cart = saleCart,
                     lastCompletedSale = lastCompletedSale,
                     isBusy = isBusy,
+                    saleCartTabs = saleCartTabs,
+                    activeSaleCartIndex = activeSaleCartIndex,
+                    printerPaperWidthMm = printerPaperWidthMm,
+                    onSelectSaleCart = viewModel::selectSaleCart,
+                    onCreateSaleCart = viewModel::createSaleCart,
+                    onCloseSaleCart = viewModel::closeSaleCart,
                     onAddToCart = { product -> viewModel.addToSaleCart(product) },
                     onAddToCartWithQty = { product, qty -> viewModel.addToSaleCart(product, qty) },
                     onUpdateCartQty = viewModel::updateSaleCartQty,
@@ -394,6 +411,8 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
                       navigateSingleTop(NexoRoutes.INVENTORY)
                     },
                     onMessage = viewModel::notifyMessage,
+                    activeShift = activeShift,
+                    onProcessSaleReturn = viewModel::processSaleReturn,
                   )
                 }
 
@@ -414,6 +433,12 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
                     onAdjustStock = viewModel::adjustStock,
                     onScanResult = viewModel::handleHardwareScan,
                     onVerifyAdminPassword = viewModel::verifyAdminPassword,
+                    onDecodeCropBitmapFromUri = viewModel::decodeProductBitmapFromUri,
+                    onDecodeCropBitmapFromFile = viewModel::decodeProductBitmapFromFile,
+                    onSaveCroppedBitmap = viewModel::saveCroppedProductBitmap,
+                    onAddCategory = viewModel::addCategory,
+                    onRenameCategory = viewModel::renameCategory,
+                    onRemoveCategory = viewModel::removeCategory,
                   )
                 }
 
@@ -421,14 +446,32 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
                   FinanceScreen(
                     state = state,
                     purchaseCart = purchaseCart,
+                    activeShift = activeShift,
                     isBusy = isBusy,
+                    lastCompletedPurchase = lastCompletedPurchase,
+                    printerPaperWidthMm = printerPaperWidthMm,
                     scannedProductCode = scannedProductCode,
                     onClearScannedProductCode = viewModel::clearScannedProductCode,
+                    onPurchaseDialogVisibilityChanged = viewModel::setPurchaseEntryDialogOpen,
                     onAddToPurchaseCart = viewModel::addToPurchaseCart,
                     onRemoveFromPurchaseCart = viewModel::removeFromPurchaseCart,
                     onConfirmPurchase = viewModel::confirmPurchase,
                     onMarkPurchasePaid = viewModel::markPurchaseAsPaid,
+                    onDismissPurchaseReceipt = viewModel::dismissPurchaseReceiptDialog,
+                    onOpenPurchaseReceipt = viewModel::openPurchaseReceipt,
+                    onSharePurchasePdf = viewModel::sharePurchasePdf,
+                    onSavePurchasePdfToUri = viewModel::savePurchasePdfToUri,
+                    onPrintPurchasePdf = viewModel::printPurchasePdf,
+                    onPrintPurchaseTicket = viewModel::printPurchaseTicket,
                     onCreateProduct = viewModel::createProductForPurchase,
+                    onCreateTempCameraUri = viewModel::createTempCameraUri,
+                    onSaveProductImageUri = viewModel::saveProductImageFromUri,
+                    onSaveProductImageFile = viewModel::saveProductImageFromFile,
+                    onDecodeCropBitmapFromUri = viewModel::decodeProductBitmapFromUri,
+                    onDecodeCropBitmapFromFile = viewModel::decodeProductBitmapFromFile,
+                    onSaveCroppedBitmap = viewModel::saveCroppedProductBitmap,
+                    onAddCategory = viewModel::addCategory,
+                    onUpdateProductSalePrice = viewModel::updateProductSalePrice,
                     onRecordExpense = viewModel::recordExpense,
                     onRecordManualCash = viewModel::recordManualCashMovement,
                     onUpdateOpeningCash = viewModel::updateOpeningCashBalance,
@@ -437,6 +480,7 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
                       auditsInitialTab = tab
                       navController.navigate(NexoRoutes.AUDITS)
                     },
+                    onMessage = viewModel::notifyMessage,
                   )
                 }
 
@@ -463,10 +507,12 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
                     onCancelBackupRestore = viewModel::cancelBackupRestore,
                     onConfirmBackupRestore = viewModel::confirmBackupRestore,
                     reserve = licenseReserve,
-                          onRequestLicenseCode = viewModel::requestLicenseCode,
+                    onRequestLicenseCode = viewModel::requestLicenseCode,
                     onActivateLicenseCode = viewModel::activateLicenseCode,
                     printerMac = printerMac,
+                    printerPaperWidthMm = printerPaperWidthMm,
                     onSelectPrinter = viewModel::setTicketPrinterMac,
+                    onSelectPrinterPaperWidthMm = viewModel::setPrinterPaperWidthMm,
                     onPrintTestTicket = viewModel::printTestTicket,
                     onSaveSettings = viewModel::updateBusinessSettings,
                     onChangePassword = viewModel::changePassword,
@@ -501,6 +547,7 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
                     isBusy = isBusy,
                     activeShift = activeShift,
                     workShifts = workShifts,
+                    printerPaperWidthMm = printerPaperWidthMm,
                     scannedProduct = scannedCloseProduct,
                     onClearScannedProduct = viewModel::clearScannedCloseProduct,
                     onScanResult = viewModel::handleHardwareScan,

@@ -32,7 +32,7 @@ import kotlin.math.ceil
  */
 object LicenseContract {
   const val TOKEN_PREFIX = "NEXO1"
-  const val TRIAL_DURATION_DAYS = 14L
+  const val TRIAL_DURATION_DAYS = 7L
   const val TRIAL_DURATION_MS = TRIAL_DURATION_DAYS * 24L * 60L * 60L * 1000L
 
   /**

@@ -133,6 +133,19 @@ object Formatters {
     return cal.timeInMillis
   }
 
+  /**
+   * Adds calendar months while preserving the original anchor day of month (e.g. Jan 31 + 1m -> Feb 28/29,
+   * +1m -> Mar 31 instead of drifting to Mar 28) across sequential multi-code renewals.
+   */
+  fun addCalendarMonthsWithAnchor(timestampMs: Long, months: Int, anchorDay: Int): Long {
+    val cal = Calendar.getInstance()
+    cal.timeInMillis = timestampMs
+    cal.add(Calendar.MONTH, months)
+    val maxDay = cal.getActualMaximum(Calendar.DAY_OF_MONTH)
+    cal.set(Calendar.DAY_OF_MONTH, anchorDay.coerceIn(1, maxDay))
+    return cal.timeInMillis
+  }
+
   fun startOfDay(timestamp: Long = System.currentTimeMillis()): Long {
     val cal = Calendar.getInstance()
     cal.timeInMillis = timestamp
@@ -169,6 +182,37 @@ object Formatters {
         cal.set(Calendar.DAY_OF_MONTH, 1)
         return startOfDay(cal.timeInMillis) to end
       }
+    }
+  }
+}
+
+object ProductMetadataCodec {
+  val DEFAULT_UNITS = listOf("Unidad", "Kg", "Litro", "Caja", "Paquete", "Metro", "Docena")
+
+  fun extractUnitAndDescription(rawDescription: String): Pair<String, String> {
+    val trimmed = rawDescription.trim()
+    if (!trimmed.startsWith("Unidad:", ignoreCase = true)) {
+      return "Unidad" to trimmed
+    }
+    val afterPrefix = trimmed.substringAfter(":").trim()
+    val sepIndex = afterPrefix.indexOf(" | ")
+    return if (sepIndex >= 0) {
+      val unit = afterPrefix.substring(0, sepIndex).trim().ifEmpty { "Unidad" }
+      val notes = afterPrefix.substring(sepIndex + 3).trim()
+      unit to notes
+    } else {
+      afterPrefix.ifEmpty { "Unidad" } to ""
+    }
+  }
+
+  fun composeDescription(unit: String, notes: String): String {
+    val cleanUnit = unit.trim().ifEmpty { "Unidad" }
+    val cleanNotes = notes.trim()
+    return when {
+      cleanNotes.isEmpty() && cleanUnit.equals("Unidad", ignoreCase = true) -> ""
+      cleanNotes.isEmpty() -> "Unidad: $cleanUnit"
+      cleanUnit.equals("Unidad", ignoreCase = true) -> cleanNotes
+      else -> "Unidad: $cleanUnit | $cleanNotes"
     }
   }
 }

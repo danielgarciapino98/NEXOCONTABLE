@@ -2,8 +2,10 @@ package com.example.data.local
 
 import android.content.Context
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -17,6 +19,51 @@ class SessionPreferences(private val context: Context) {
   private val keyInstallationId = stringPreferencesKey("installation_id")
   private val keyMaxObservedTimeMs = longPreferencesKey("max_observed_time_ms")
   private val keyPrinterMac = stringPreferencesKey("ticket_printer_mac")
+  private val keyPrinterPaperWidthMm = intPreferencesKey("printer_paper_width_mm")
+  private val keySavedCategories = stringSetPreferencesKey("saved_product_categories")
+
+  val savedCategories: Flow<List<String>> = context.nexoDataStore.data.map { prefs ->
+    val raw = prefs[keySavedCategories].orEmpty()
+    (raw + "General")
+      .map { it.trim() }
+      .filter { it.isNotEmpty() }
+      .distinctBy { it.lowercase() }
+      .sortedBy { it.lowercase() }
+  }
+
+  suspend fun addSavedCategory(name: String) {
+    val clean = name.trim()
+    if (clean.isEmpty()) return
+    context.nexoDataStore.edit { prefs ->
+      val current = prefs[keySavedCategories].orEmpty()
+      if (current.none { it.equals(clean, ignoreCase = true) }) {
+        prefs[keySavedCategories] = current + clean
+      }
+    }
+  }
+
+  suspend fun renameSavedCategory(oldName: String, newName: String) {
+    val cleanOld = oldName.trim()
+    val cleanNew = newName.trim()
+    if (cleanOld.isEmpty() || cleanNew.isEmpty()) return
+    context.nexoDataStore.edit { prefs ->
+      val current = prefs[keySavedCategories].orEmpty()
+      val updated = current.filterNot { it.equals(cleanOld, ignoreCase = true) }.toMutableSet()
+      if (updated.none { it.equals(cleanNew, ignoreCase = true) }) {
+        updated.add(cleanNew)
+      }
+      prefs[keySavedCategories] = updated
+    }
+  }
+
+  suspend fun removeSavedCategory(name: String) {
+    val clean = name.trim()
+    if (clean.isEmpty() || clean.equals("General", ignoreCase = true)) return
+    context.nexoDataStore.edit { prefs ->
+      val current = prefs[keySavedCategories].orEmpty()
+      prefs[keySavedCategories] = current.filterNot { it.equals(clean, ignoreCase = true) }.toSet()
+    }
+  }
 
   val loggedInUsername: Flow<String?> = context.nexoDataStore.data.map { prefs ->
     prefs[keyLoggedInUser]?.takeIf { it.isNotBlank() }
@@ -39,6 +86,18 @@ class SessionPreferences(private val context: Context) {
       } else {
         prefs[keyPrinterMac] = mac
       }
+    }
+  }
+
+  val printerPaperWidthMm: Flow<Int> = context.nexoDataStore.data.map { prefs ->
+    val w = prefs[keyPrinterPaperWidthMm] ?: 58
+    if (w >= 80) 80 else 58
+  }
+
+  suspend fun setPrinterPaperWidthMm(widthMm: Int) {
+    val sanitized = if (widthMm >= 80) 80 else 58
+    context.nexoDataStore.edit { prefs ->
+      prefs[keyPrinterPaperWidthMm] = sanitized
     }
   }
 

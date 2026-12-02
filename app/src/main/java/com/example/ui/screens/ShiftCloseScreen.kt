@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -67,12 +69,15 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.core.Formatters
 import com.example.core.TicketPrinter
 import com.example.data.local.CashMovementType
 import com.example.data.local.ExpenseCategory
+import com.example.data.local.MovementType
 import com.example.data.local.PaymentMethod
 import com.example.data.local.ProductEntity
 import com.example.data.local.WorkShiftEntity
@@ -92,6 +97,7 @@ private val WRITE_OFF_REASONS = listOf(
   WriteOffReasonOption("MERMA", "Merma"),
   WriteOffReasonOption("DETERIORO", "Deterioro"),
   WriteOffReasonOption("RETIRO_DUENO", "Retiro dueño"),
+  WriteOffReasonOption("CONSUMO_TRABAJADOR", "Consumo trabajador"),
   WriteOffReasonOption("ERROR_CONTEO", "Error conteo"),
 )
 
@@ -102,6 +108,7 @@ fun ShiftCloseScreen(
   isBusy: Boolean,
   activeShift: WorkShiftEntity?,
   workShifts: List<WorkShiftEntity>,
+  printerPaperWidthMm: Int = 58,
   scannedProduct: ProductEntity? = null,
   onClearScannedProduct: () -> Unit = {},
   onScanResult: (String) -> Unit = {},
@@ -151,6 +158,12 @@ fun ShiftCloseScreen(
   var showDiscrepancyConfirm by remember { mutableStateOf(false) }
   var pendingReopenShiftId by remember { mutableStateOf<Long?>(null) }
   var closedShiftId by remember { mutableStateOf<Long?>(null) }
+  var selectedCardProduct by remember { mutableStateOf<ProductEntity?>(null) }
+  var selectedCardInitialMode by remember { mutableStateOf(0) }
+
+  val sortedProducts = remember(state.products) {
+    state.products.sortedBy { it.name.lowercase() }
+  }
 
   val downloadLauncher = rememberLauncherForActivityResult(
     ActivityResultContracts.CreateDocument("application/pdf"),
@@ -161,11 +174,9 @@ fun ShiftCloseScreen(
 
   val counts = remember { mutableStateMapOf<Long, Int>() }
   val physicalCounts = remember { mutableStateMapOf<Long, String>() }
-  val writeOffCounts = remember { mutableStateMapOf<Long, String>() }
 
   fun setFinalFromValue(p: ProductEntity, value: Double) {
     physicalCounts[p.id] = Formatters.formatQuantity(value)
-    writeOffCounts[p.id] = Formatters.formatQuantity((p.stock - value).coerceAtLeast(0.0))
   }
 
   val focusRequester = remember { FocusRequester() }
@@ -182,7 +193,23 @@ fun ShiftCloseScreen(
           verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
           Text(
-            text = if (closed != null) TicketPrinter.shiftPreview(closed, sym, df) else "Cierre guardado correctamente.",
+            text = if (closed != null) {
+              TicketPrinter.shiftPreview(
+                shift = closed,
+                symbol = sym,
+                dateFormat = df,
+                paperWidthMm = printerPaperWidthMm,
+                businessName = state.config?.businessName.orEmpty(),
+                sales = state.sales,
+                purchases = state.purchases,
+                expenses = state.expenses,
+                writeOffMovements = state.movements,
+                lowStockProducts = sortedProducts.filter { it.isActive && it.stock <= it.minStock },
+                cashMovements = state.cashMovements,
+              )
+            } else {
+              "Cierre guardado correctamente."
+            },
             style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
           )
           Text("Elige qué hacer con el comprobante del cierre:")
@@ -191,20 +218,20 @@ fun ShiftCloseScreen(
               onClick = { onPrintTicket(id) },
               enabled = !isBusy,
               contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
-              modifier = Modifier.weight(1f),
-            ) { Text("Imprimir", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
+              modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+            ) { Text("Imprimir", fontSize = 12.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
             OutlinedButton(
               onClick = { downloadLauncher.launch("balance_turno_$id.pdf") },
               enabled = !isBusy,
               contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
-              modifier = Modifier.weight(1f),
-            ) { Text("PDF", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
+              modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+            ) { Text("PDF", fontSize = 12.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
             OutlinedButton(
               onClick = { onSharePdf(id) },
               enabled = !isBusy,
               contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
-              modifier = Modifier.weight(1f),
-            ) { Text("Compartir", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
+              modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+            ) { Text("Compartir", fontSize = 12.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
           }
         }
       },
@@ -312,11 +339,11 @@ fun ShiftCloseScreen(
                     onClick = { onPrintTicket(past.id) },
                     enabled = !isBusy,
                     contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                   ) {
                     Icon(Icons.Outlined.Print, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Imprimir", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                    Text("Imprimir", fontSize = 12.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                   }
                   OutlinedButton(
                     onClick = {
@@ -325,30 +352,30 @@ fun ShiftCloseScreen(
                     },
                     enabled = !isBusy,
                     contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                   ) {
                     Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("PDF", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                    Text("PDF", fontSize = 12.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                   }
                   OutlinedButton(
                     onClick = { onSharePdf(past.id) },
                     enabled = !isBusy,
                     contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                   ) {
                     Icon(Icons.Outlined.Share, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Compartir", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                    Text("Compartir", fontSize = 12.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                   }
                 }
                 if (index == 0 && state.licenseStatus.canWrite) {
                   OutlinedButton(
                     onClick = { pendingReopenShiftId = past.id },
                     enabled = !isBusy,
-                    modifier = Modifier.fillMaxWidth().testTag("shift_reopen_last_button"),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("shift_reopen_last_button"),
                   ) {
-                    Text("Reabrir último turno")
+                    Text("Reabrir último turno", textAlign = TextAlign.Center)
                   }
                 }
               }
@@ -365,6 +392,16 @@ fun ShiftCloseScreen(
   val shiftExpenses = remember(state.expenses, shift.id) { state.expenses.filter { it.shiftId == shift.id } }
   val shiftCash = remember(state.cashMovements, shift.id) { state.cashMovements.filter { it.shiftId == shift.id } }
   val shiftPurchases = remember(state.purchases, shift.id) { state.purchases.filter { it.purchase.shiftId == shift.id } }
+  val shiftWriteOffMovements = remember(state.movements, shift.id, shift.openedAt) {
+    state.movements.filter { mv ->
+      mv.quantityDelta < 0.0 && (
+        (mv.referenceType == "CUADRE_TURNO" && mv.referenceId == shift.id) ||
+          ((mv.type == MovementType.LOSS || mv.type == MovementType.DAMAGED) && mv.timestamp >= shift.openedAt)
+        )
+    }
+  }
+  val shiftWriteOffUnits = shiftWriteOffMovements.sumOf { -it.quantityDelta }
+  val shiftWriteOffCostCents = shiftWriteOffMovements.sumOf { (-it.quantityDelta * it.unitCostCents.toDouble()).roundToLong() }
 
   val salesCash = shiftSales.filter { it.sale.paymentMethod == PaymentMethod.CASH.label }.sumOf { it.sale.totalCents }
   val salesTransfer = shiftSales.filter {
@@ -382,13 +419,22 @@ fun ShiftCloseScreen(
   val manualOut = shiftCash.filter {
     it.type == CashMovementType.MANUAL_OUT && it.paymentChannel == PaymentMethod.CASH.label
   }.sumOf { it.amountCents }
-  val expectedCash = shift.openingCashCents + salesCash + manualIn - expensesCash - manualOut - purchasePaymentsCash
-  val expectedTransfers = shiftCash.filter {
-    it.isIncome && (
+  val returnsCash = shiftCash.filter {
+    it.type == CashMovementType.SALE_RETURN && it.paymentChannel == PaymentMethod.CASH.label
+  }.sumOf { it.amountCents }
+  val returnsTransfer = shiftCash.filter {
+    it.type == CashMovementType.SALE_RETURN && (
       it.paymentChannel == PaymentMethod.TRANSFER.label ||
         it.paymentChannel == PaymentMethod.TRANSFERMOVIL.label
       )
   }.sumOf { it.amountCents }
+  val expectedCash = shift.openingCashCents + salesCash + manualIn - expensesCash - manualOut - purchasePaymentsCash - returnsCash
+  val expectedTransfers = (shiftCash.filter {
+    it.isIncome && (
+      it.paymentChannel == PaymentMethod.TRANSFER.label ||
+        it.paymentChannel == PaymentMethod.TRANSFERMOVIL.label
+      )
+  }.sumOf { it.amountCents } - returnsTransfer).coerceAtLeast(0L)
 
   val denoms = remember(state.cashDenominations, state.config?.currencyCode) {
     state.cashDenominations
@@ -456,6 +502,9 @@ fun ShiftCloseScreen(
           if (purchasePaymentsCash > 0L) {
             Text("Compras en efectivo: ${Formatters.formatMoney(purchasePaymentsCash, sym)}", color = Color.White, style = MaterialTheme.typography.bodySmall)
           }
+          if (returnsCash > 0L) {
+            Text("Devoluciones en efectivo: -${Formatters.formatMoney(returnsCash, sym)}", color = Color(0xFFFCA5A5), style = MaterialTheme.typography.bodySmall)
+          }
           if (manualOut > 0L) {
             Text("Salidas caja: ${Formatters.formatMoney(manualOut, sym)}", color = Color.White, style = MaterialTheme.typography.bodySmall)
           }
@@ -467,6 +516,9 @@ fun ShiftCloseScreen(
           )
           HorizontalDivider(color = Color.White.copy(alpha = 0.18f), modifier = Modifier.padding(vertical = 4.dp))
           Text("Ventas Transferencia / Transfermóvil: ${Formatters.formatMoney(salesTransfer, sym)}", color = Color(0xFFBFDBFE), style = MaterialTheme.typography.bodySmall)
+          if (returnsTransfer > 0L) {
+            Text("Devoluciones por transferencia: -${Formatters.formatMoney(returnsTransfer, sym)}", color = Color(0xFFFCA5A5), style = MaterialTheme.typography.bodySmall)
+          }
           if (salesCard > 0L) {
             Text("Ventas Tarjeta: ${Formatters.formatMoney(salesCard, sym)}", color = Color(0xFFBFDBFE), style = MaterialTheme.typography.bodySmall)
           }
@@ -479,16 +531,66 @@ fun ShiftCloseScreen(
             )
           }
           Text("Entradas de mercancía: ${shiftPurchases.size} (${Formatters.formatMoney(shiftPurchases.sumOf { it.purchase.totalCents }, sym)})", color = Color.White, style = MaterialTheme.typography.bodySmall)
+          if (shiftWriteOffUnits > 0.0) {
+            Text(
+              text = "Bajas / mermas / consumos del turno: -${Formatters.formatQuantity(shiftWriteOffUnits)} u. (-${Formatters.formatMoney(shiftWriteOffCostCents, sym)})",
+              color = Color(0xFFFCA5A5),
+              style = MaterialTheme.typography.bodySmall,
+              fontWeight = FontWeight.SemiBold,
+            )
+          }
           Text(
-            text = if (missingUnits <= 0.0 && excessUnits <= 0.0) {
-              "MERCANCÍA: Cuadrada"
-            } else {
-              "MERCANCÍA: faltan ${Formatters.formatQuantity(missingUnits)} • sobran ${Formatters.formatQuantity(excessUnits)} • impacto ${Formatters.formatMoney(stockValueCents, sym, includeSign = true)}"
+            text = when {
+              missingUnits > 0.0 || excessUnits > 0.0 ->
+                "MERCANCÍA: faltan ${Formatters.formatQuantity(missingUnits)} • sobran ${Formatters.formatQuantity(excessUnits)} • impacto ${Formatters.formatMoney(stockValueCents, sym, includeSign = true)}"
+              shiftWriteOffUnits > 0.0 ->
+                "MERCANCÍA: ${Formatters.formatQuantity(shiftWriteOffUnits)} bajas/consumos registrados (-${Formatters.formatMoney(shiftWriteOffCostCents, sym)})"
+              else -> "MERCANCÍA: Cuadrada"
             },
-            color = if (missingUnits > 0.0) Color(0xFFFCA5A5) else nexo.profitContainer,
+            color = if (missingUnits > 0.0 || shiftWriteOffUnits > 0.0) Color(0xFFFCA5A5) else nexo.profitContainer,
             fontWeight = FontWeight.Bold,
             style = MaterialTheme.typography.labelMedium,
           )
+        }
+      }
+
+      if (shiftExpenses.isNotEmpty() || shiftWriteOffMovements.isNotEmpty() || returnsCash > 0L || returnsTransfer > 0L) {
+        Card(
+          modifier = Modifier.fillMaxWidth().testTag("shift_expenses_writeoffs_detail_card"),
+          colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+          border = BorderStroke(1.dp, nexo.cardBorder),
+        ) {
+          Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("Detalle de gastos, devoluciones y bajas del turno", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+            if (shiftExpenses.isNotEmpty()) {
+              Text("Gastos (${shiftExpenses.size}):", style = MaterialTheme.typography.labelMedium, color = nexo.loss, fontWeight = FontWeight.SemiBold)
+              shiftExpenses.forEach { exp ->
+                Text(
+                  text = "• ${exp.concept} (${exp.category} • ${exp.paymentMethod}): -${Formatters.formatMoney(exp.amountCents, sym)}",
+                  style = MaterialTheme.typography.bodySmall,
+                )
+              }
+            }
+            if (returnsCash > 0L || returnsTransfer > 0L) {
+              Text(
+                text = "Devoluciones en turno: Efectivo -${Formatters.formatMoney(returnsCash, sym)} • Transf. -${Formatters.formatMoney(returnsTransfer, sym)}",
+                style = MaterialTheme.typography.bodySmall,
+                color = nexo.loss,
+              )
+            }
+            if (shiftWriteOffMovements.isNotEmpty()) {
+              Text("Bajas, mermas y consumos (${shiftWriteOffMovements.size}):", style = MaterialTheme.typography.labelMedium, color = nexo.loss, fontWeight = FontWeight.SemiBold)
+              val productNameMap = remember(sortedProducts) { sortedProducts.associate { it.id to it.name } }
+              shiftWriteOffMovements.forEach { mv ->
+                val pName = productNameMap[mv.productId] ?: "#${mv.productId}"
+                val costImpact = (-mv.quantityDelta * mv.unitCostCents.toDouble()).roundToLong()
+                Text(
+                  text = "• $pName: -${Formatters.formatQuantity(-mv.quantityDelta)} u. (${mv.reason}) • -${Formatters.formatMoney(costImpact, sym)}",
+                  style = MaterialTheme.typography.bodySmall,
+                )
+              }
+            }
+          }
         }
       }
 
@@ -498,14 +600,14 @@ fun ShiftCloseScreen(
           Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(
               onClick = { showExpenseDialog = true },
-              contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-              modifier = Modifier.weight(1f).height(46.dp).testTag("shift_expense_button"),
-            ) { Text("Registrar gasto", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
+              contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+              modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("shift_expense_button"),
+            ) { Text("Registrar gasto", fontSize = 13.sp, textAlign = TextAlign.Center, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
             OutlinedButton(
               onClick = { showAdjustDialog = true },
-              contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-              modifier = Modifier.weight(1f).height(46.dp).testTag("shift_writeoff_dialog_button"),
-            ) { Text("Baja / ajuste", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
+              contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+              modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("shift_writeoff_dialog_button"),
+            ) { Text("Baja / ajuste", fontSize = 13.sp, textAlign = TextAlign.Center, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
           }
         }
       }
@@ -602,27 +704,36 @@ fun ShiftCloseScreen(
           Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(
               onClick = { showCameraScanner = true },
-              modifier = Modifier.weight(1f).height(46.dp),
+              contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+              modifier = Modifier.weight(1f).heightIn(min = 48.dp),
             ) {
               Icon(Icons.Outlined.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
               Spacer(Modifier.width(6.dp))
-              Text("Escanear", maxLines = 1)
+              Text("Escanear", fontSize = 13.sp, maxLines = 1, softWrap = false)
             }
             OutlinedButton(
               onClick = { showAllProducts = !showAllProducts },
-              modifier = Modifier.weight(1f).height(46.dp),
+              contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+              modifier = Modifier.weight(1f).heightIn(min = 48.dp),
             ) {
-              Text(if (showAllProducts) "Ver menos" else "Ver todos (${state.products.size})", maxLines = 1)
+              Text(
+                text = if (showAllProducts) "Ver menos" else "Ver todos (${state.products.size})",
+                fontSize = 13.sp,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+              )
             }
           }
           Text(
-            text = "La pistola lectora funciona directamente: al leer un código se abre el conteo del producto.",
+            text = "Toca cualquier producto para registrar una baja, merma o consumo (dueño/trabajador), o escribe directo lo que hay en existencia. La pistola lectora también abre el conteo.",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
           Row(verticalAlignment = Alignment.CenterVertically) {
             Column(modifier = Modifier.weight(1f)) {
-              Text("Descontar bajas y ajustar inventario al cerrar", style = MaterialTheme.typography.bodyMedium)
+              Text("Ajustar diferencias de conteo al cerrar", style = MaterialTheme.typography.bodyMedium)
               Text(
                 text = if (stockDiffs.isEmpty()) "Sin diferencias pendientes." else "${stockDiffs.size} producto(s) se actualizarán en inventario.",
                 style = MaterialTheme.typography.labelSmall,
@@ -637,13 +748,12 @@ fun ShiftCloseScreen(
           }
 
           val q = productSearch.trim().lowercase()
-          val filteredProducts = state.products.filter { p ->
+          val filteredProducts = sortedProducts.filter { p ->
             q.isEmpty() || p.code.lowercase().contains(q) || p.name.lowercase().contains(q)
           }.take(if (showAllProducts) 500 else 10)
 
           filteredProducts.forEach { p ->
             val finalText = physicalCounts[p.id] ?: Formatters.formatQuantity(p.stock)
-            val bajasText = writeOffCounts[p.id] ?: "0"
             val real = Formatters.parseQuantity(finalText) ?: p.stock
             val d = real - p.stock
 
@@ -651,7 +761,13 @@ fun ShiftCloseScreen(
               shape = MaterialTheme.shapes.small,
               colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)),
               border = BorderStroke(1.dp, nexo.cardBorder),
-              modifier = Modifier.fillMaxWidth(),
+              modifier = Modifier
+                .fillMaxWidth()
+                .clickable {
+                  selectedCardInitialMode = 1
+                  selectedCardProduct = p
+                }
+                .testTag("shift_product_card_${p.id}"),
             ) {
               Column(
                 modifier = Modifier.fillMaxWidth().padding(10.dp),
@@ -664,7 +780,7 @@ fun ShiftCloseScreen(
                 ) {
                   Column(modifier = Modifier.weight(1f)) {
                     Text(
-                      text = "${p.code} • ${p.name}",
+                      text = "${p.name} • ${p.code}",
                       style = MaterialTheme.typography.titleSmall,
                       fontWeight = FontWeight.SemiBold,
                     )
@@ -674,48 +790,26 @@ fun ShiftCloseScreen(
                       color = if (d < -0.0001) nexo.loss else if (d > 0.0001) nexo.mediumBlue else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                   }
-                }
-                Row(
-                  modifier = Modifier.fillMaxWidth(),
-                  horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                  OutlinedTextField(
-                    value = bajasText,
-                    onValueChange = { raw ->
-                      writeOffCounts[p.id] = raw
-                      if (raw.isBlank()) {
-                        physicalCounts[p.id] = Formatters.formatQuantity(p.stock)
-                      } else {
-                        val v = Formatters.parseQuantity(raw)
-                        if (v != null && v >= 0.0) {
-                          physicalCounts[p.id] = Formatters.formatQuantity((p.stock - v).coerceAtLeast(0.0))
-                        }
-                      }
+                  TextButton(
+                    onClick = {
+                      selectedCardInitialMode = 1
+                      selectedCardProduct = p
                     },
-                    label = { Text("Bajas / merma") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    singleLine = true,
-                    modifier = Modifier.weight(1f).testTag("shift_writeoff_${p.id}"),
-                  )
-                  OutlinedTextField(
-                    value = finalText,
-                    onValueChange = { raw ->
-                      physicalCounts[p.id] = raw
-                      if (raw.isBlank()) {
-                        writeOffCounts[p.id] = "0"
-                      } else {
-                        val v = Formatters.parseQuantity(raw)
-                        if (v != null && v >= 0.0) {
-                          writeOffCounts[p.id] = Formatters.formatQuantity((p.stock - v).coerceAtLeast(0.0))
-                        }
-                      }
-                    },
-                    label = { Text("Conteo final") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    singleLine = true,
-                    modifier = Modifier.weight(1f).testTag("shift_final_stock_${p.id}"),
-                  )
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                  ) {
+                    Text("Baja / consumo", fontSize = 12.sp)
+                  }
                 }
+                OutlinedTextField(
+                  value = finalText,
+                  onValueChange = { raw ->
+                    physicalCounts[p.id] = raw
+                  },
+                  label = { Text("En existencia (conteo físico)") },
+                  keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                  singleLine = true,
+                  modifier = Modifier.fillMaxWidth().testTag("shift_final_stock_${p.id}"),
+                )
               }
             }
           }
@@ -929,8 +1023,125 @@ fun ShiftCloseScreen(
     )
   }
 
+  selectedCardProduct?.let { prod ->
+    var mode by remember(prod.id, selectedCardInitialMode) { mutableStateOf(selectedCardInitialMode) }
+    val existingTyped = physicalCounts[prod.id] ?: Formatters.formatQuantity(prod.stock)
+    var countInput by remember(prod.id) { mutableStateOf(existingTyped) }
+    var writeOffQtyInput by remember(prod.id) { mutableStateOf("") }
+    var reason by remember(prod.id) { mutableStateOf(WRITE_OFF_REASONS.first().code) }
+    var writeOffNote by remember(prod.id) { mutableStateOf("") }
+    var dialogError by remember(prod.id) { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+      onDismissRequest = { selectedCardProduct = null },
+      title = { Text(prod.name) },
+      text = {
+        Column(
+          modifier = Modifier.verticalScroll(rememberScrollState()),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          Text(
+            text = "${prod.code} • Stock en sistema: ${Formatters.formatQuantity(prod.stock)}",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(
+              selected = mode == 0,
+              onClick = { mode = 0; dialogError = null },
+              label = { Text("Conteo físico") },
+              modifier = Modifier.testTag("shift_product_mode_count"),
+            )
+            FilterChip(
+              selected = mode == 1,
+              onClick = { mode = 1; dialogError = null },
+              label = { Text("Baja / consumo") },
+              modifier = Modifier.testTag("shift_product_mode_writeoff"),
+            )
+          }
+          if (mode == 0) {
+            OutlinedTextField(
+              value = countInput,
+              onValueChange = { countInput = it; dialogError = null },
+              label = { Text("En existencia (conteo físico)") },
+              keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+              singleLine = true,
+              modifier = Modifier.fillMaxWidth().testTag("shift_product_modal_count_input"),
+            )
+          } else {
+            OutlinedTextField(
+              value = writeOffQtyInput,
+              onValueChange = { writeOffQtyInput = it; dialogError = null },
+              label = { Text("Cantidad a dar de baja") },
+              keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+              singleLine = true,
+              modifier = Modifier.fillMaxWidth().testTag("shift_product_modal_writeoff_qty"),
+            )
+            Text("Motivo:", style = MaterialTheme.typography.labelLarge)
+            Row(
+              modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+              horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+              WRITE_OFF_REASONS.forEach { opt ->
+                FilterChip(
+                  selected = reason == opt.code,
+                  onClick = { reason = opt.code },
+                  label = { Text(opt.label) },
+                )
+              }
+            }
+            OutlinedTextField(
+              value = writeOffNote,
+              onValueChange = { writeOffNote = it },
+              label = { Text("Detalle / quién consume (opcional)") },
+              singleLine = true,
+              modifier = Modifier.fillMaxWidth(),
+            )
+          }
+          if (dialogError != null) {
+            Text(dialogError!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+          }
+        }
+      },
+      confirmButton = {
+        Button(
+          onClick = {
+            if (mode == 0) {
+              val qty = Formatters.parseQuantity(countInput)
+              if (qty == null || qty < 0.0) {
+                dialogError = "Ingresa una cantidad válida."
+              } else {
+                setFinalFromValue(prod, qty)
+                selectedCardProduct = null
+              }
+            } else {
+              val qty = Formatters.parseQuantity(writeOffQtyInput)
+              when {
+                qty == null || qty <= 0.0 -> dialogError = "Ingresa una cantidad mayor a cero."
+                qty > prod.stock + 0.0001 -> dialogError = "La baja no puede superar el stock actual (${Formatters.formatQuantity(prod.stock)})."
+                else -> {
+                  onRecordWriteOff(shift.id, prod.id, qty, reason, writeOffNote) {
+                    physicalCounts.remove(prod.id)
+                    selectedCardProduct = null
+                  }
+                }
+              }
+            }
+          },
+          enabled = !isBusy,
+          modifier = Modifier.testTag("shift_product_modal_save"),
+        ) {
+          Text(if (mode == 0) "Guardar conteo" else "Registrar baja")
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = { selectedCardProduct = null }) { Text("Cancelar") }
+      },
+    )
+  }
+
   if (showAdjustDialog) {
-    var selectedProduct by remember { mutableStateOf(state.products.firstOrNull { it.stock > 0.0 } ?: state.products.firstOrNull()) }
+    var selectedProduct by remember { mutableStateOf(sortedProducts.firstOrNull { it.stock > 0.0 } ?: sortedProducts.firstOrNull()) }
     var productExpanded by remember { mutableStateOf(false) }
     var qtyInput by remember { mutableStateOf("") }
     var reason by remember { mutableStateOf(WRITE_OFF_REASONS.first().code) }
@@ -939,7 +1150,7 @@ fun ShiftCloseScreen(
 
     AlertDialog(
       onDismissRequest = { showAdjustDialog = false },
-      title = { Text("Baja o merma de inventario") },
+      title = { Text("Baja, merma o consumo") },
       text = {
         Column(
           modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -950,7 +1161,7 @@ fun ShiftCloseScreen(
             onExpandedChange = { productExpanded = !productExpanded },
           ) {
             OutlinedTextField(
-              value = selectedProduct?.let { "${it.code} • ${it.name} (Stock: ${Formatters.formatQuantity(it.stock)})" } ?: "Seleccionar producto",
+              value = selectedProduct?.let { "${it.name} • ${it.code} (Stock: ${Formatters.formatQuantity(it.stock)})" } ?: "Seleccionar producto",
               onValueChange = {},
               readOnly = true,
               label = { Text("Producto") },
@@ -964,9 +1175,9 @@ fun ShiftCloseScreen(
               expanded = productExpanded,
               onDismissRequest = { productExpanded = false },
             ) {
-              state.products.forEach { prod ->
+              sortedProducts.forEach { prod ->
                 DropdownMenuItem(
-                  text = { Text("${prod.code} • ${prod.name} (${Formatters.formatQuantity(prod.stock)})") },
+                  text = { Text("${prod.name} • ${prod.code} (${Formatters.formatQuantity(prod.stock)})") },
                   onClick = {
                     selectedProduct = prod
                     productExpanded = false
@@ -1003,7 +1214,7 @@ fun ShiftCloseScreen(
           OutlinedTextField(
             value = note,
             onValueChange = { note = it },
-            label = { Text("Observación (opcional)") },
+            label = { Text("Observación / quién consume (opcional)") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
           )
@@ -1025,7 +1236,6 @@ fun ShiftCloseScreen(
               else -> {
                 onRecordWriteOff(shift.id, p.id, qty, reason, note) {
                   physicalCounts.remove(p.id)
-                  writeOffCounts.remove(p.id)
                   showAdjustDialog = false
                 }
               }

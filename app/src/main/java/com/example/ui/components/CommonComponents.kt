@@ -6,6 +6,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -49,14 +50,23 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.request.ImageRequest
 import com.example.R
 import com.example.core.LicenseStatus
 import com.example.ui.theme.LocalNexoColors
@@ -68,9 +78,9 @@ fun NexoLogoImage(
   modifier: Modifier = Modifier,
 ) {
   Image(
-    painter = painterResource(id = R.drawable.img_nexo_logo),
+    painter = painterResource(id = R.drawable.ic_launcher_logo),
     contentDescription = stringResource(id = R.string.logo_description),
-    contentScale = ContentScale.Crop,
+    contentScale = ContentScale.Fit,
     modifier = modifier
       .size(size)
       .clip(RoundedCornerShape(12.dp)),
@@ -84,12 +94,24 @@ fun ProductThumbnail(
   size: Dp = 48.dp,
   modifier: Modifier = Modifier,
 ) {
-  val file = remember(imagePath) {
-    if (imagePath.isNullOrBlank()) null else java.io.File(imagePath).takeIf { it.exists() && it.isFile }
+  val context = LocalContext.current
+  val pxSize = with(LocalDensity.current) { size.roundToPx().coerceAtLeast(96) }
+  val request = remember(imagePath, pxSize, context) {
+    if (imagePath.isNullOrBlank()) null
+    else {
+      val file = java.io.File(imagePath)
+      if (file.exists() && file.isFile) {
+        ImageRequest.Builder(context)
+          .data(file)
+          .size(pxSize)
+          .crossfade(false)
+          .build()
+      } else null
+    }
   }
-  if (file != null) {
+  if (request != null) {
     coil.compose.AsyncImage(
-      model = file,
+      model = request,
       contentDescription = contentDescription,
       contentScale = ContentScale.Crop,
       modifier = modifier
@@ -165,13 +187,12 @@ fun KpiCard(
           )
         }
       }
-      Text(
+      AutoShrinkSingleLineText(
         text = value,
         style = MaterialTheme.typography.titleLarge,
         color = accentColor,
         fontWeight = FontWeight.Bold,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
+        minFontSize = 10.sp,
       )
       if (!subtitle.isNullOrBlank()) {
         Text(
@@ -183,6 +204,53 @@ fun KpiCard(
         )
       }
     }
+  }
+}
+
+@Composable
+fun AutoShrinkSingleLineText(
+  text: String,
+  style: TextStyle,
+  color: Color,
+  fontWeight: FontWeight? = style.fontWeight,
+  textAlign: TextAlign? = null,
+  minFontSize: TextUnit = 10.sp,
+  modifier: Modifier = Modifier,
+) {
+  val baseFontSize = if (style.fontSize != TextUnit.Unspecified) style.fontSize else 16.sp
+  val textMeasurer = rememberTextMeasurer()
+  BoxWithConstraints(modifier = modifier) {
+    val maxWidthPx = constraints.maxWidth
+    val fittedFontSize = remember(text, style, fontWeight, baseFontSize, minFontSize, maxWidthPx) {
+      if (!constraints.hasBoundedWidth || maxWidthPx <= 0 || text.isEmpty()) {
+        baseFontSize
+      } else {
+        var sizeSp = baseFontSize.value
+        val minSp = minFontSize.value.coerceAtMost(sizeSp)
+        while (sizeSp > minSp) {
+          val measured = textMeasurer.measure(
+            text = AnnotatedString(text),
+            style = style.copy(fontSize = sizeSp.sp, fontWeight = fontWeight),
+            maxLines = 1,
+            softWrap = false,
+          )
+          if (measured.size.width <= maxWidthPx) break
+          sizeSp = (sizeSp * 0.90f).coerceAtLeast(minSp)
+        }
+        sizeSp.sp
+      }
+    }
+    Text(
+      text = text,
+      style = style.copy(fontSize = fittedFontSize),
+      color = color,
+      fontWeight = fontWeight,
+      textAlign = textAlign,
+      maxLines = 1,
+      softWrap = false,
+      overflow = TextOverflow.Ellipsis,
+      modifier = if (textAlign != null) Modifier.fillMaxWidth() else Modifier,
+    )
   }
 }
 
