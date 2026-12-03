@@ -25,6 +25,7 @@ import com.example.data.local.MovementType
 import com.example.data.local.NexoDatabase
 import com.example.data.local.PaymentAccountEntity
 import com.example.data.local.PaymentMethod
+import com.example.data.local.PrinterTextEncoding
 import com.example.data.local.ProductEntity
 import com.example.data.local.PurchaseEntity
 import com.example.data.local.PurchaseItemEntity
@@ -184,20 +185,12 @@ class NexoRepository(
     if (openingCashCents < 0L) throw BusinessRuleException("El efectivo inicial no puede ser negativo.")
     if (workShiftDao.getActive() != null) throw BusinessRuleException("Ya hay un turno abierto. Ciérralo antes de abrir otro.")
     val now = System.currentTimeMillis()
-    val cfg = configDao.getConfig()
-    val isFirstShift = workShiftDao.countAll() == 0
-    // Solo en el primer turno del negocio si se deja en 0 se toma el saldo inicial configurado.
-    val effectiveOpening = if (openingCashCents == 0L && isFirstShift) {
-      cfg?.initialCashBalanceCents ?: 0L
-    } else {
-      openingCashCents
-    }
     db.withTransaction {
       workShiftDao.insert(
         WorkShiftEntity(
           openedAt = now,
           username = username,
-          openingCashCents = effectiveOpening,
+          openingCashCents = openingCashCents,
           notes = notes.trim(),
         )
       )
@@ -297,24 +290,40 @@ class NexoRepository(
         }
       }
 
+      val valuationMethod = configDao.getConfig()?.inventoryValuationMethod ?: "SALE_PRICE"
+      val useSaleValuation = valuationMethod != "COST_PRICE"
       val allProductsAfter = productDao.getAllProducts()
+      val productsById = allProductsAfter.associateBy { it.id }
       val writeOffMovements = movementDao.getAll().filter { mv ->
         mv.quantityDelta < 0.0 && (
           (mv.referenceType == "CUADRE_TURNO" && mv.referenceId == shiftId) ||
             ((mv.type == MovementType.LOSS || mv.type == MovementType.DAMAGED) && mv.timestamp in shift.openedAt..now)
           )
       }
-      val writeOffCents = writeOffMovements.sumOf { (-it.quantityDelta * it.unitCostCents.toDouble()).roundToLong() }
+      fun valuedUnitCents(mv: InventoryMovementEntity): Long {
+        return if (useSaleValuation) {
+          productsById[mv.productId]?.salePriceCents ?: mv.unitCostCents
+        } else {
+          mv.unitCostCents
+        }
+      }
+      val writeOffCents = writeOffMovements.sumOf { mv ->
+        (-mv.quantityDelta * valuedUnitCents(mv).toDouble()).roundToLong()
+      }
       val writeOffUnits = writeOffMovements.sumOf { -it.quantityDelta }
       val writeOffDetailsArr = JSONArray().apply {
         writeOffMovements.forEach { mv ->
+          val valued = (-mv.quantityDelta * valuedUnitCents(mv).toDouble()).roundToLong()
+          val rawCost = (-mv.quantityDelta * mv.unitCostCents.toDouble()).roundToLong()
           put(
             JSONObject().apply {
               put("code", mv.productCodeSnapshot)
               put("name", mv.productNameSnapshot)
               put("qty", -mv.quantityDelta)
               put("reason", mv.reason)
-              put("costCents", (-mv.quantityDelta * mv.unitCostCents.toDouble()).roundToLong())
+              put("valueCents", valued)
+              put("costCents", valued)
+              put("rawCostCents", rawCost)
             }
           )
         }
@@ -351,6 +360,7 @@ class NexoRepository(
         put("purchasePaymentsCents", purchasePaymentsCash)
         put("returnsCashCents", returnsCash)
         put("returnsTransferCents", returnsTransfer)
+        put("valuationMethod", valuationMethod)
         put("stockDifferenceCents", stockDifferenceCents)
         put("writeOffCents", writeOffCents)
         put("writeOffCount", writeOffMovements.size)
@@ -460,6 +470,12 @@ class NexoRepository(
   suspend fun getPrinterPaperWidthMm(): Int = sessionPreferences.printerPaperWidthMm.first()
 
   suspend fun setPrinterPaperWidthMm(widthMm: Int) = sessionPreferences.setPrinterPaperWidthMm(widthMm)
+
+  val printerEncodingFlow: Flow<PrinterTextEncoding> = sessionPreferences.printerEncoding
+
+  suspend fun getPrinterEncoding(): PrinterTextEncoding = sessionPreferences.printerEncoding.first()
+
+  suspend fun setPrinterEncoding(encoding: PrinterTextEncoding) = sessionPreferences.setPrinterEncoding(encoding)
 
   suspend fun getPurchaseWithItems(id: Long): PurchaseWithItems? = purchaseDao.getPurchaseWithItems(id)
 
@@ -1143,8 +1159,8 @@ class NexoRepository(
         throw BusinessRuleException("Esta venta ya fue devuelta en su totalidad.")
       }
 
-      val itemsById = saleWithItems.items.associateBy { it.id }
-      val updatedItems = mutableListOf<SaleItemEntity>()
+      val itemsById = saleWithItems.items.associateBy { it.id }.toMutableMap()
+      val updatedItemIds = linkedSetOf<Long>()
       var rawReturnSubtotalCents = 0L
       var returnCostCents = 0L
       val itemSummaries = mutableListOf<String>()
@@ -1159,7 +1175,6 @@ class NexoRepository(
           )
         }
         val cleanQty = req.quantity.coerceAtMost(remaining)
-        val lineRatio = if (item.quantity > 0.0) cleanQty / item.quantity else 0.0
         val rawLineRefund = if (abs(cleanQty - item.quantity) < 0.0001) {
           item.lineTotalCents
         } else {
@@ -1170,7 +1185,8 @@ class NexoRepository(
         returnCostCents += itemCost
 
         val nextReturnedQty = (item.returnedQuantity + cleanQty).coerceAtMost(item.quantity)
-        updatedItems += item.copy(returnedQuantity = nextReturnedQty)
+        itemsById[item.id] = item.copy(returnedQuantity = nextReturnedQty)
+        updatedItemIds += item.id
 
         val product = productDao.getById(item.productId)
         if (product != null) {
@@ -1237,8 +1253,9 @@ class NexoRepository(
         }
       }
 
+      val finalUpdatedItems = updatedItemIds.mapNotNull { itemsById[it] }
       val allItemsAfter = saleWithItems.items.map { orig ->
-        updatedItems.firstOrNull { it.id == orig.id } ?: orig
+        itemsById[orig.id] ?: orig
       }
       val allReturnedAfter = allItemsAfter.all { it.remainingReturnableQuantity <= 0.0001 }
       val maxRefundRemaining = sale.netTotalCents
@@ -1270,7 +1287,7 @@ class NexoRepository(
         "${itemSummaries.joinToString(", ")} • Reembolso ${Formatters.formatMoney(refundCents, sym)} ($paymentDetail) • $cleanReason"
       val combinedNotes = listOf(sale.returnNotes.trim(), noteEntry).filter { it.isNotEmpty() }.joinToString("\n")
 
-      saleDao.updateSaleItems(updatedItems)
+      saleDao.updateSaleItems(finalUpdatedItems)
       saleDao.updateSale(
         sale.copy(
           returnedCents = (sale.returnedCents + refundCents).coerceAtMost(sale.totalCents),

@@ -73,6 +73,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.core.Formatters
+import com.example.core.PartialCutDraft
 import com.example.core.TicketPrinter
 import com.example.data.local.PaymentMethod
 import com.example.data.local.ProductEntity
@@ -134,6 +135,7 @@ fun SalesScreen(
     reason: String,
     onDone: () -> Unit,
   ) -> Unit = { _, _, _, _, _ -> },
+  onPrintPartialCut: (PartialCutDraft) -> Unit = {},
 ) {
   val nexo = LocalNexoColors.current
   val sym = state.config?.currencySymbol ?: "CUP "
@@ -153,6 +155,7 @@ fun SalesScreen(
   var editingQtyEntry by remember { mutableStateOf<SaleCartEntry?>(null) }
   var showPosScanner by remember { mutableStateOf(false) }
   var showTicketPreview by remember { mutableStateOf(false) }
+  var showPartialCutDialog by remember { mutableStateOf(false) }
   var returnDialogTarget by remember { mutableStateOf<SaleWithItems?>(null) }
 
   val (shiftCashAvailableCents, shiftTransferAvailableCents) = remember(activeShift, state.cashMovements) {
@@ -295,6 +298,31 @@ fun SalesScreen(
               singleLine = true,
               modifier = Modifier.fillMaxWidth().testTag("pos_product_search"),
             )
+          }
+
+          if (activeShift != null && state.config != null) {
+            item {
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Text(
+                  text = "Turno #${activeShift.id} abierto",
+                  style = MaterialTheme.typography.labelMedium,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedButton(
+                  onClick = { showPartialCutDialog = true },
+                  contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                  modifier = Modifier.heightIn(min = 48.dp).testTag("sales_partial_cut_button"),
+                ) {
+                  Icon(Icons.Outlined.ReceiptLong, contentDescription = null, modifier = Modifier.size(16.dp))
+                  Spacer(Modifier.width(6.dp))
+                  Text("Corte rápido (%)", maxLines = 1, softWrap = false)
+                }
+              }
+            }
           }
 
           item {
@@ -755,6 +783,30 @@ fun SalesScreen(
       onConfirmReturn = { lines, method, reason ->
         onProcessSaleReturn(target.sale.id, lines, method, reason) {
           returnDialogTarget = null
+        }
+      },
+    )
+  }
+
+  if (showPartialCutDialog && activeShift != null && state.config != null) {
+    val shiftSales = remember(activeShift.id, state.sales) {
+      state.sales.filter { it.sale.shiftId == activeShift.id }
+    }
+    ShiftPartialCutDialog(
+      shift = activeShift,
+      shiftSales = shiftSales,
+      config = state.config,
+      printerPaperWidthMm = printerPaperWidthMm,
+      isBusy = isBusy,
+      onDismiss = { showPartialCutDialog = false },
+      onPrintCut = { draft ->
+        showPartialCutDialog = false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+          ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
+        ) {
+          bluetoothPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
+        } else {
+          onPrintPartialCut(draft)
         }
       },
     )

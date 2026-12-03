@@ -635,10 +635,8 @@ fun DashboardScreen(
   }
 
   if (showOpenShift) {
-    val lastClosedCash = workShifts.firstOrNull { it.closedAt != null }?.countedCashCents
-    val suggestedCash = lastClosedCash ?: config.initialCashBalanceCents
     var cashInput by remember(showOpenShift) {
-      mutableStateOf(if (suggestedCash > 0L) Formatters.centsToInputString(suggestedCash) else "0")
+      mutableStateOf("0")
     }
     var notesInput by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }

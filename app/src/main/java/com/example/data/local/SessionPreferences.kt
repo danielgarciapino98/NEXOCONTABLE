@@ -14,12 +14,25 @@ import java.util.UUID
 
 private val Context.nexoDataStore by preferencesDataStore(name = "nexo_session_prefs")
 
+enum class PrinterTextEncoding(val key: String, val label: String, val escTCode: Int) {
+  PC858("PC858", "PC858 (Rec.)", 19),
+  WPC1252("WPC1252", "Windows-1252", 16),
+  ASCII("ASCII", "ASCII sin tildes", 0);
+
+  companion object {
+    fun fromKey(raw: String?): PrinterTextEncoding {
+      return entries.firstOrNull { it.key.equals(raw, ignoreCase = true) } ?: PC858
+    }
+  }
+}
+
 class SessionPreferences(private val context: Context) {
   private val keyLoggedInUser = stringPreferencesKey("logged_in_username")
   private val keyInstallationId = stringPreferencesKey("installation_id")
   private val keyMaxObservedTimeMs = longPreferencesKey("max_observed_time_ms")
   private val keyPrinterMac = stringPreferencesKey("ticket_printer_mac")
   private val keyPrinterPaperWidthMm = intPreferencesKey("printer_paper_width_mm")
+  private val keyPrinterEncoding = stringPreferencesKey("printer_text_encoding")
   private val keySavedCategories = stringSetPreferencesKey("saved_product_categories")
 
   val savedCategories: Flow<List<String>> = context.nexoDataStore.data.map { prefs ->
@@ -98,6 +111,16 @@ class SessionPreferences(private val context: Context) {
     val sanitized = if (widthMm >= 80) 80 else 58
     context.nexoDataStore.edit { prefs ->
       prefs[keyPrinterPaperWidthMm] = sanitized
+    }
+  }
+
+  val printerEncoding: Flow<PrinterTextEncoding> = context.nexoDataStore.data.map { prefs ->
+    PrinterTextEncoding.fromKey(prefs[keyPrinterEncoding])
+  }
+
+  suspend fun setPrinterEncoding(encoding: PrinterTextEncoding) {
+    context.nexoDataStore.edit { prefs ->
+      prefs[keyPrinterEncoding] = encoding.key
     }
   }
 

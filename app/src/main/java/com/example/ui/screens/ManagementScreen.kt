@@ -9,6 +9,7 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -84,6 +85,7 @@ import com.example.core.LicenseStatus
 import com.example.core.SUPPORTED_CURRENCIES
 import com.example.core.SUPPORTED_DATE_FORMATS
 import com.example.data.backup.BackupPreview
+import com.example.data.local.PrinterTextEncoding
 import com.example.ui.NexoAppState
 import com.example.ui.components.AdminAuthDialog
 import com.example.ui.components.NexoLogoImage
@@ -108,8 +110,10 @@ fun ManagementScreen(
   onActivateLicenseCode: (Int, String, () -> Unit) -> Unit,
   printerMac: String?,
   printerPaperWidthMm: Int = 58,
+  printerEncoding: PrinterTextEncoding = PrinterTextEncoding.PC858,
   onSelectPrinter: (String?, () -> Unit) -> Unit,
   onSelectPrinterPaperWidthMm: (Int) -> Unit = {},
+  onSelectPrinterEncoding: (PrinterTextEncoding) -> Unit = {},
   onPrintTestTicket: () -> Unit,
   onSaveSettings: (
     businessName: String,
@@ -174,8 +178,10 @@ fun ManagementScreen(
         onOpenLicenseTab = { selectedTab = 1 },
         printerMac = printerMac,
         printerPaperWidthMm = printerPaperWidthMm,
+        printerEncoding = printerEncoding,
         onSelectPrinter = onSelectPrinter,
         onSelectPrinterPaperWidthMm = onSelectPrinterPaperWidthMm,
+        onSelectPrinterEncoding = onSelectPrinterEncoding,
         onPrintTestTicket = onPrintTestTicket,
         onSaveSettings = onSaveSettings,
         onChangePassword = onChangePassword,
@@ -581,8 +587,10 @@ private fun SettingsTab(
   onOpenLicenseTab: () -> Unit,
   printerMac: String?,
   printerPaperWidthMm: Int,
+  printerEncoding: PrinterTextEncoding,
   onSelectPrinter: (String?, () -> Unit) -> Unit,
   onSelectPrinterPaperWidthMm: (Int) -> Unit,
+  onSelectPrinterEncoding: (PrinterTextEncoding) -> Unit,
   onPrintTestTicket: () -> Unit,
   onSaveSettings: (String, String, String, String, String, String, String, String) -> Unit,
   onChangePassword: (String, String, () -> Unit) -> Unit,
@@ -861,6 +869,22 @@ private fun SettingsTab(
               label = { Text("80 mm (48 col.)") },
               modifier = Modifier.testTag("printer_width_80"),
             )
+          }
+          Text("Codificación (tildes y ñ):", style = MaterialTheme.typography.labelMedium)
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            PrinterTextEncoding.entries.forEach { enc ->
+              FilterChip(
+                selected = printerEncoding == enc,
+                onClick = { onSelectPrinterEncoding(enc) },
+                label = { Text(enc.label, maxLines = 1, softWrap = false) },
+                modifier = Modifier.testTag("printer_encoding_${enc.name.lowercase()}"),
+              )
+            }
           }
           val printers = bondedPrinters()
           if (printers.isEmpty()) {

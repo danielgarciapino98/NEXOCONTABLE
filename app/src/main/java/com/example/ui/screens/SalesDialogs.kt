@@ -22,6 +22,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Calculate
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Print
 import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.Remove
@@ -59,16 +60,22 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.core.Formatters
+import com.example.core.PartialCutDraft
+import com.example.core.PartialCutLine
+import com.example.core.TicketPrinter
+import com.example.data.local.BusinessConfigEntity
 import com.example.data.local.CashDenominationEntity
 import com.example.data.local.PaymentAccountEntity
 import com.example.data.local.PaymentMethod
 import com.example.data.local.SaleWithItems
+import com.example.data.local.WorkShiftEntity
 import com.example.data.repository.SaleReturnLine
 import com.example.ui.components.StatusPill
 import com.example.ui.theme.JetBrainsMonoFamily
@@ -971,6 +978,316 @@ fun SaleReturnDialog(
     },
     dismissButton = {
       TextButton(onClick = onDismiss) { Text("Cancelar") }
+    },
+  )
+}
+
+@Composable
+fun ShiftPartialCutDialog(
+  shift: WorkShiftEntity,
+  shiftSales: List<SaleWithItems>,
+  config: BusinessConfigEntity,
+  printerPaperWidthMm: Int,
+  isBusy: Boolean,
+  onDismiss: () -> Unit,
+  onPrintCut: (PartialCutDraft) -> Unit,
+) {
+  val nexo = LocalNexoColors.current
+  val sym = config.currencySymbol
+  val initialDraft = remember(shift.id, shiftSales) {
+    TicketPrinter.buildScaledSalesCutDraft(shiftSales, 100.0)
+  }
+
+  var percentInput by remember(shift.id) { mutableStateOf("100") }
+  var lines by remember(shift.id) { mutableStateOf(initialDraft.lines) }
+  var cashInput by remember(shift.id) { mutableStateOf(Formatters.centsToInputString(initialDraft.cashSalesCents)) }
+  var transferInput by remember(shift.id) { mutableStateOf(Formatters.centsToInputString(initialDraft.transferSalesCents)) }
+  var cardInput by remember(shift.id) { mutableStateOf(Formatters.centsToInputString(initialDraft.cardSalesCents)) }
+  var notesInput by remember(shift.id) { mutableStateOf("") }
+  var errorText by remember { mutableStateOf<String?>(null) }
+
+  fun applyPercentage(pct: Double) {
+    val safePct = pct.coerceIn(0.0, 100.0)
+    val scaled = TicketPrinter.buildScaledSalesCutDraft(shiftSales, safePct)
+    percentInput = Formatters.formatQuantity(safePct)
+    lines = scaled.lines
+    cashInput = Formatters.centsToInputString(scaled.cashSalesCents)
+    transferInput = Formatters.centsToInputString(scaled.transferSalesCents)
+    cardInput = Formatters.centsToInputString(scaled.cardSalesCents)
+    errorText = null
+  }
+
+  val cashCents = Formatters.parseMoneyToCents(cashInput) ?: 0L
+  val transferCents = Formatters.parseMoneyToCents(transferInput) ?: 0L
+  val cardCents = Formatters.parseMoneyToCents(cardInput) ?: 0L
+  val activePct = Formatters.parseQuantity(percentInput)?.coerceIn(0.0, 100.0) ?: 100.0
+
+  val currentDraft = PartialCutDraft(
+    percent = activePct,
+    realSalesTotalCents = initialDraft.realSalesTotalCents,
+    lines = lines,
+    cashSalesCents = cashCents.coerceAtLeast(0L),
+    transferSalesCents = transferCents.coerceAtLeast(0L),
+    cardSalesCents = cardCents.coerceAtLeast(0L),
+    notes = notesInput.trim(),
+  )
+
+  fun rebalanceChannelsToLinesTotal() {
+    val targetTotal = lines.sumOf { it.lineTotalCents }.coerceAtLeast(0L)
+    val baseSum = initialDraft.cashSalesCents + initialDraft.transferSalesCents + initialDraft.cardSalesCents
+    if (baseSum <= 0L) {
+      cashInput = Formatters.centsToInputString(targetTotal)
+      transferInput = "0.00"
+      cardInput = "0.00"
+    } else {
+      val c = (targetTotal.toDouble() * (initialDraft.cashSalesCents.toDouble() / baseSum.toDouble())).roundToLong()
+      val t = (targetTotal.toDouble() * (initialDraft.transferSalesCents.toDouble() / baseSum.toDouble())).roundToLong()
+      val k = (targetTotal - c - t).coerceAtLeast(0L)
+      cashInput = Formatters.centsToInputString(c)
+      transferInput = Formatters.centsToInputString(t)
+      cardInput = Formatters.centsToInputString(k)
+    }
+  }
+
+  val previewText = TicketPrinter.partialSalesCutPreview(
+    draft = currentDraft,
+    shift = shift,
+    config = config,
+    paperWidthMm = printerPaperWidthMm,
+  )
+
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    title = { Text("Corte rápido de ventas (Turno #${shift.id})") },
+    text = {
+      Column(
+        modifier = Modifier
+          .fillMaxWidth()
+          .heightIn(max = 470.dp)
+          .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+      ) {
+        Text(
+          text = "Venta real del turno: ${Formatters.formatMoney(initialDraft.realSalesTotalCents, sym)} • ${shiftSales.size} venta(s). " +
+            "Solo lectura e impresión; no modifica ventas ni caja.",
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        Row(
+          modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          listOf(10, 25, 50, 100).forEach { pct ->
+            FilterChip(
+              selected = abs(activePct - pct.toDouble()) < 0.01,
+              onClick = { applyPercentage(pct.toDouble()) },
+              label = { Text("$pct%", maxLines = 1, softWrap = false) },
+              modifier = Modifier.testTag("partial_cut_pct_$pct"),
+            )
+          }
+        }
+
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          OutlinedTextField(
+            value = percentInput,
+            onValueChange = { percentInput = it; errorText = null },
+            label = { Text("% personalizado") },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            singleLine = true,
+            modifier = Modifier.weight(1f).testTag("partial_cut_percent_input"),
+          )
+          OutlinedButton(
+            onClick = {
+              val parsed = Formatters.parseQuantity(percentInput)
+              if (parsed == null || parsed <= 0.0 || parsed > 100.0) {
+                errorText = "Ingresa un porcentaje entre 1 y 100."
+              } else {
+                applyPercentage(parsed)
+              }
+            },
+            modifier = Modifier.heightIn(min = 48.dp).testTag("partial_cut_apply_percent"),
+          ) {
+            Text("Aplicar %", maxLines = 1, softWrap = false)
+          }
+        }
+
+        HorizontalDivider()
+        Text("Productos del corte (${lines.size}):", style = MaterialTheme.typography.labelLarge)
+        if (lines.isEmpty()) {
+          Text(
+            text = "Sin productos seleccionados en este corte.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        } else {
+          lines.forEachIndexed { idx, line ->
+            Card(
+              shape = MaterialTheme.shapes.small,
+              colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)),
+            ) {
+              Column(
+                modifier = Modifier.fillMaxWidth().padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+              ) {
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  horizontalArrangement = Arrangement.SpaceBetween,
+                  verticalAlignment = Alignment.CenterVertically,
+                ) {
+                  Column(modifier = Modifier.weight(1f)) {
+                    Text(line.productName, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                    Text(
+                      text = "${line.productCode} • ${Formatters.formatMoney(line.unitPriceCents, sym)} c/u",
+                      style = MaterialTheme.typography.labelSmall,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                  }
+                  IconButton(
+                    onClick = {
+                      lines = lines.filterNot { it.id == line.id }
+                    },
+                    modifier = Modifier.size(40.dp).testTag("partial_cut_delete_$idx"),
+                  ) {
+                    Icon(Icons.Outlined.DeleteOutline, contentDescription = "Quitar línea")
+                  }
+                }
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                  Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                      onClick = {
+                        val nextQty = (line.quantity - 1.0).coerceAtLeast(0.0)
+                        lines = if (nextQty <= 0.0001) {
+                          lines.filterNot { it.id == line.id }
+                        } else {
+                          lines.map { if (it.id == line.id) it.copy(quantity = nextQty) else it }
+                        }
+                      },
+                      modifier = Modifier.size(40.dp),
+                    ) {
+                      Icon(Icons.Outlined.Remove, contentDescription = "Disminuir")
+                    }
+                    Text(
+                      text = Formatters.formatQuantity(line.quantity),
+                      style = MaterialTheme.typography.titleSmall,
+                      modifier = Modifier.padding(horizontal = 8.dp),
+                    )
+                    IconButton(
+                      onClick = {
+                        val nextQty = line.quantity + 1.0
+                        lines = lines.map { if (it.id == line.id) it.copy(quantity = nextQty) else it }
+                      },
+                      modifier = Modifier.size(40.dp),
+                    ) {
+                      Icon(Icons.Outlined.Add, contentDescription = "Aumentar")
+                    }
+                  }
+                  Text(
+                    text = Formatters.formatMoney(line.lineTotalCents, sym),
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = nexo.mediumBlue,
+                  )
+                }
+              }
+            }
+          }
+        }
+
+        val linesTotalCents = lines.sumOf { it.lineTotalCents }
+        val channelsTotalCents = currentDraft.totalCents
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Text(
+            text = "Total líneas: ${Formatters.formatMoney(linesTotalCents, sym)}",
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+          )
+          if (abs(linesTotalCents - channelsTotalCents) > 1L) {
+            TextButton(onClick = ::rebalanceChannelsToLinesTotal) {
+              Text("Ajustar canales", maxLines = 1)
+            }
+          }
+        }
+
+        HorizontalDivider()
+        Text("Totales por canal (editables):", style = MaterialTheme.typography.labelLarge)
+        OutlinedTextField(
+          value = cashInput,
+          onValueChange = { cashInput = it },
+          label = { Text("Efectivo") },
+          keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth().testTag("partial_cut_cash_input"),
+        )
+        OutlinedTextField(
+          value = transferInput,
+          onValueChange = { transferInput = it },
+          label = { Text("Transferencia / Transfermóvil") },
+          keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth().testTag("partial_cut_transfer_input"),
+        )
+        OutlinedTextField(
+          value = cardInput,
+          onValueChange = { cardInput = it },
+          label = { Text("Tarjeta") },
+          keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth().testTag("partial_cut_card_input"),
+        )
+        OutlinedTextField(
+          value = notesInput,
+          onValueChange = { notesInput = it },
+          label = { Text("Observación en ticket (opcional)") },
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth().testTag("partial_cut_notes_input"),
+        )
+
+        if (errorText != null) {
+          Text(errorText!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+        }
+
+        HorizontalDivider()
+        Text("Vista previa del ticket ($printerPaperWidthMm mm):", style = MaterialTheme.typography.labelLarge)
+        Surface(
+          shape = MaterialTheme.shapes.small,
+          color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+          border = BorderStroke(1.dp, nexo.cardBorder),
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Text(
+            text = previewText,
+            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+            modifier = Modifier.padding(10.dp),
+          )
+        }
+      }
+    },
+    confirmButton = {
+      Button(
+        onClick = { onPrintCut(currentDraft) },
+        enabled = !isBusy,
+        modifier = Modifier.testTag("partial_cut_print_button"),
+      ) {
+        Icon(Icons.Outlined.Print, contentDescription = null, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(6.dp))
+        Text("Imprimir ticket")
+      }
+    },
+    dismissButton = {
+      TextButton(onClick = onDismiss) { Text("Cerrar") }
     },
   )
 }

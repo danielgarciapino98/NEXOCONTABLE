@@ -1,7 +1,13 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
@@ -15,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -25,11 +32,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Category
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FactCheck
 import androidx.compose.material.icons.outlined.Inventory2
+import androidx.compose.material.icons.outlined.Print
 import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.SwapVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -38,11 +48,14 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
@@ -59,13 +72,17 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import com.example.core.Formatters
 import com.example.core.ProductMetadataCodec
+import com.example.core.TicketPrinter
 import com.example.data.local.MovementType
 import com.example.data.local.ProductEntity
 import com.example.ui.NexoAppState
@@ -124,11 +141,28 @@ fun InventoryScreen(
   onAddCategory: (String, () -> Unit) -> Unit = { _, cb -> cb() },
   onRenameCategory: (String, String, () -> Unit) -> Unit = { _, _, cb -> cb() },
   onRemoveCategory: (String, () -> Unit) -> Unit = { _, cb -> cb() },
+  printerPaperWidthMm: Int = 58,
+  onPrintAvailableInventoryTicket: () -> Unit = {},
+  onSaveAvailableInventoryPdf: (Context, Uri) -> Unit = { _, _ -> },
+  onShareAvailableInventoryPdf: () -> Unit = {},
+  onPrintAvailableInventoryPdf: (Context) -> Unit = {},
+  onMessage: (String) -> Unit = {},
 ) {
   val nexo = LocalNexoColors.current
   val sym = state.config?.currencySymbol ?: "CUP "
   val df = state.config?.dateFormatPattern ?: "dd/MM/yyyy"
   val canWrite = state.licenseStatus.canWrite
+  val context = LocalContext.current
+  val saveAvailablePdfLauncher = rememberLauncherForActivityResult(
+    ActivityResultContracts.CreateDocument("application/pdf"),
+  ) { uri ->
+    if (uri != null) onSaveAvailableInventoryPdf(context, uri)
+  }
+  val btPermissionLauncher = rememberLauncherForActivityResult(
+    ActivityResultContracts.RequestPermission(),
+  ) { granted ->
+    if (!granted) onMessage("Permiso de Bluetooth no concedido. No se puede imprimir el ticket.")
+  }
 
   var selectedTab by remember { mutableIntStateOf(0) }
   var searchQuery by remember { mutableStateOf("") }
@@ -144,7 +178,11 @@ fun InventoryScreen(
   var menuProduct by remember { mutableStateOf<ProductEntity?>(null) }
   var showSearchScanner by remember { mutableStateOf(false) }
   var showCategoriesDialog by remember { mutableStateOf(false) }
+  var showAvailableExportDialog by remember { mutableStateOf(false) }
   var hideScannedDialog by remember { mutableStateOf(false) }
+  val availableStockCount = remember(state.products) {
+    state.products.count { it.isActive && it.stock > 0.0 }
+  }
   LaunchedEffect(scannedProduct) {
     if (scannedProduct != null) hideScannedDialog = false
   }
@@ -329,6 +367,27 @@ fun InventoryScreen(
                   label = { Text(cat) },
                 )
               }
+            }
+          }
+
+          item {
+            OutlinedButton(
+              onClick = { showAvailableExportDialog = true },
+              enabled = state.config != null && availableStockCount > 0,
+              contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+              modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .testTag("inventory_export_available_button"),
+            ) {
+              Icon(Icons.Outlined.Print, contentDescription = null, modifier = Modifier.size(18.dp))
+              Spacer(Modifier.width(8.dp))
+              Text(
+                text = "Exportar / imprimir disponible ($availableStockCount)",
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+              )
             }
           }
 
@@ -721,6 +780,95 @@ fun InventoryScreen(
       },
       confirmButton = {},
       dismissButton = {},
+    )
+  }
+
+  if (showAvailableExportDialog && state.config != null) {
+    val cfg = state.config
+    val preview = remember(state.products, cfg, printerPaperWidthMm) {
+      TicketPrinter.inventoryStockPreview(state.products, cfg, printerPaperWidthMm)
+    }
+    val criterionLabel = if (cfg.inventoryValuationMethod == "COST_PRICE") "al costo" else "a precio de venta"
+    AlertDialog(
+      onDismissRequest = { showAvailableExportDialog = false },
+      title = { Text("Inventario disponible ($availableStockCount)") },
+      text = {
+        Column(
+          modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(max = 460.dp)
+            .verticalScroll(rememberScrollState()),
+          verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+          Text(
+            text = "Solo incluye productos activos con stock > 0, ordenados alfabéticamente y valorados $criterionLabel.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          Surface(
+            shape = MaterialTheme.shapes.small,
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+            border = BorderStroke(1.dp, nexo.cardBorder),
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Text(
+              text = preview,
+              style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+              modifier = Modifier.padding(10.dp),
+            )
+          }
+          HorizontalDivider()
+          Button(
+            onClick = {
+              showAvailableExportDialog = false
+              if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
+              ) {
+                btPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
+              } else {
+                onPrintAvailableInventoryTicket()
+              }
+            },
+            enabled = !isBusy,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("inventory_export_print_ticket_button"),
+          ) {
+            Icon(Icons.Outlined.Print, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("Imprimir ticket ($printerPaperWidthMm mm)")
+          }
+          OutlinedButton(
+            onClick = { saveAvailablePdfLauncher.launch("Nexo_Inventario_Disponible.pdf") },
+            enabled = !isBusy,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("inventory_export_save_pdf_button"),
+          ) {
+            Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("Guardar PDF")
+          }
+          OutlinedButton(
+            onClick = { onShareAvailableInventoryPdf() },
+            enabled = !isBusy,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("inventory_export_share_pdf_button"),
+          ) {
+            Icon(Icons.Outlined.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("Compartir PDF")
+          }
+          OutlinedButton(
+            onClick = { onPrintAvailableInventoryPdf(context) },
+            enabled = !isBusy,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("inventory_export_print_pdf_button"),
+          ) {
+            Icon(Icons.Outlined.Print, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("Imprimir PDF")
+          }
+        }
+      },
+      confirmButton = {},
+      dismissButton = {
+        TextButton(onClick = { showAvailableExportDialog = false }) { Text("Cerrar") }
+      },
     )
   }
 }

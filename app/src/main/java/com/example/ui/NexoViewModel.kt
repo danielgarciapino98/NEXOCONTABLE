@@ -12,6 +12,7 @@ import com.example.core.Formatters
 import com.example.core.LicenseCodeVault
 import com.example.core.LicenseReserveState
 import com.example.core.LicenseStatus
+import com.example.core.PartialCutDraft
 import com.example.core.TicketPrinter
 import com.example.core.LocalImageStore
 import com.example.data.backup.BackupManager
@@ -27,6 +28,7 @@ import com.example.data.local.InventoryMovementEntity
 import com.example.data.local.MovementType
 import com.example.data.local.PaymentAccountEntity
 import com.example.data.local.PaymentMethod
+import com.example.data.local.PrinterTextEncoding
 import com.example.data.local.ProductEntity
 import com.example.data.local.PurchaseWithItems
 import com.example.data.local.SaleWithItems
@@ -175,6 +177,12 @@ class NexoViewModel(
     scope = viewModelScope,
     started = SharingStarted.WhileSubscribed(5000),
     initialValue = 58,
+  )
+
+  val printerEncoding: StateFlow<PrinterTextEncoding> = repository.printerEncodingFlow.stateIn(
+    scope = viewModelScope,
+    started = SharingStarted.WhileSubscribed(5000),
+    initialValue = PrinterTextEncoding.PC858,
   )
 
   val activeShift: StateFlow<WorkShiftEntity?> = repository.activeShiftFlow.stateIn(
@@ -1271,7 +1279,8 @@ class NexoViewModel(
       try {
         val mac = repository.getTicketPrinterMac()
         val widthMm = repository.getPrinterPaperWidthMm()
-        TicketPrinter(mac, widthMm).printSale(sale, config)
+        val encoding = repository.getPrinterEncoding()
+        TicketPrinter(mac, widthMm, encoding).printSale(sale, config)
           .onSuccess { notify("Ticket de venta enviado a la impresora") }
           .onFailure { notify("No se pudo imprimir: ${it.message}") }
       } finally {
@@ -1287,7 +1296,8 @@ class NexoViewModel(
       try {
         val mac = repository.getTicketPrinterMac()
         val widthMm = repository.getPrinterPaperWidthMm()
-        TicketPrinter(mac, widthMm).printPurchase(purchase, config)
+        val encoding = repository.getPrinterEncoding()
+        TicketPrinter(mac, widthMm, encoding).printPurchase(purchase, config)
           .onSuccess { notify("Ticket de entrada enviado a la impresora") }
           .onFailure { notify("No se pudo imprimir: ${it.message}") }
       } finally {
@@ -1363,6 +1373,8 @@ class NexoViewModel(
       writeOffMovements = st.movements,
       lowStockProducts = st.products.filter { it.isActive && it.stock <= it.minStock },
       cashMovements = st.cashMovements,
+      valuationMethod = cfg?.inventoryValuationMethod ?: "SALE_PRICE",
+      products = st.products,
     ).lines()
   }
 
@@ -1372,9 +1384,10 @@ class NexoViewModel(
       try {
         val shift = repository.getShift(shiftId) ?: return@launch
         val widthMm = repository.getPrinterPaperWidthMm()
+        val encoding = repository.getPrinterEncoding()
         val lines = buildShiftReportLines(shift, widthMm)
         val mac = repository.getTicketPrinterMac()
-        TicketPrinter(mac, widthMm).printText(lines)
+        TicketPrinter(mac, widthMm, encoding).printText(lines)
           .onSuccess { notify("Ticket de cierre enviado") }
           .onFailure { notify("No se pudo imprimir: ${it.message}") }
       } finally {
@@ -1398,6 +1411,7 @@ class NexoViewModel(
           expenses = st.expenses,
           cashMovements = st.cashMovements,
           inventoryMovements = st.movements,
+          products = st.products,
         )
         withContext(Dispatchers.IO) {
           context.contentResolver.openOutputStream(uri)?.use { out ->
@@ -1428,6 +1442,7 @@ class NexoViewModel(
           expenses = st.expenses,
           cashMovements = st.cashMovements,
           inventoryMovements = st.movements,
+          products = st.products,
         )
         pdfGenerator.sharePdf(file, "Balance de turno ${shift.id}")
       } catch (e: Exception) {
@@ -1445,7 +1460,8 @@ class NexoViewModel(
       try {
         val mac = repository.getTicketPrinterMac()
         val widthMm = repository.getPrinterPaperWidthMm()
-        TicketPrinter(mac, widthMm).printTest(config)
+        val encoding = repository.getPrinterEncoding()
+        TicketPrinter(mac, widthMm, encoding).printTest(config)
           .onSuccess { notify("Ticket de prueba enviado") }
           .onFailure { notify("No se pudo imprimir: ${it.message}") }
       } finally {
@@ -1466,6 +1482,104 @@ class NexoViewModel(
     viewModelScope.launch {
       repository.setPrinterPaperWidthMm(widthMm)
       notify("Formato de papel: ${if (widthMm >= 80) "80 mm" else "58 mm"}")
+    }
+  }
+
+  fun setPrinterEncoding(encoding: PrinterTextEncoding) {
+    viewModelScope.launch {
+      repository.setPrinterEncoding(encoding)
+      notify("Codificación de impresora: ${encoding.label}")
+    }
+  }
+
+  fun printPartialCutTicket(draft: PartialCutDraft) {
+    val config = appState.value.config ?: return
+    val shift = activeShift.value
+    viewModelScope.launch {
+      _isBusy.value = true
+      try {
+        val mac = repository.getTicketPrinterMac()
+        val widthMm = repository.getPrinterPaperWidthMm()
+        val encoding = repository.getPrinterEncoding()
+        val lines = TicketPrinter.partialSalesCutPreview(draft, shift, config, widthMm).lines() + " "
+        TicketPrinter(mac, widthMm, encoding).printText(lines)
+          .onSuccess { notify("Corte de ventas enviado a la impresora") }
+          .onFailure { notify("No se pudo imprimir: ${it.message}") }
+      } finally {
+        _isBusy.value = false
+      }
+    }
+  }
+
+  fun printInventoryStockTicket() {
+    val st = appState.value
+    val config = st.config ?: return
+    viewModelScope.launch {
+      _isBusy.value = true
+      try {
+        val mac = repository.getTicketPrinterMac()
+        val widthMm = repository.getPrinterPaperWidthMm()
+        val encoding = repository.getPrinterEncoding()
+        val lines = TicketPrinter.inventoryStockPreview(st.products, config, widthMm).lines() + " "
+        TicketPrinter(mac, widthMm, encoding).printText(lines)
+          .onSuccess { notify("Ticket de inventario enviado a la impresora") }
+          .onFailure { notify("No se pudo imprimir: ${it.message}") }
+      } finally {
+        _isBusy.value = false
+      }
+    }
+  }
+
+  fun shareAvailableInventoryPdf() {
+    val st = appState.value
+    val cfg = st.config ?: return
+    viewModelScope.launch {
+      _isBusy.value = true
+      try {
+        runCatching {
+          val file = pdfGenerator.generateAvailableInventoryPdf(st.products, cfg)
+          pdfGenerator.sharePdf(file, "Compartir inventario disponible")
+        }.onFailure { notify("No se pudo generar el PDF: ${it.message}") }
+      } finally {
+        _isBusy.value = false
+      }
+    }
+  }
+
+  fun saveAvailableInventoryPdfToUri(context: Context, uri: Uri) {
+    val st = appState.value
+    val cfg = st.config ?: return
+    viewModelScope.launch {
+      _isBusy.value = true
+      try {
+        val file = pdfGenerator.generateAvailableInventoryPdf(st.products, cfg)
+        withContext(Dispatchers.IO) {
+          context.contentResolver.openOutputStream(uri)?.use { out ->
+            file.inputStream().use { it.copyTo(out) }
+          } ?: error("No se pudo abrir la ubicación elegida")
+        }
+        notify("PDF de inventario guardado correctamente")
+      } catch (e: Exception) {
+        notify("No se pudo guardar el PDF: ${e.message}")
+      } finally {
+        _isBusy.value = false
+      }
+    }
+  }
+
+  fun printAvailableInventoryPdf(activityContext: Context) {
+    val st = appState.value
+    val cfg = st.config ?: return
+    viewModelScope.launch {
+      _isBusy.value = true
+      try {
+        runCatching {
+          val file = pdfGenerator.generateAvailableInventoryPdf(st.products, cfg)
+          pdfGenerator.printPdf(activityContext, file, "Inventario disponible")
+        }.onFailure { notify("No se pudo imprimir el PDF: ${it.message}") }
+      } finally {
+        _isBusy.value = false
+      }
     }
   }
 

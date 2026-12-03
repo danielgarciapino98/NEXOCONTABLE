@@ -206,6 +206,8 @@ fun ShiftCloseScreen(
                 writeOffMovements = state.movements,
                 lowStockProducts = sortedProducts.filter { it.isActive && it.stock <= it.minStock },
                 cashMovements = state.cashMovements,
+                valuationMethod = state.config?.inventoryValuationMethod ?: "SALE_PRICE",
+                products = state.products,
               )
             } else {
               "Cierre guardado correctamente."
@@ -400,8 +402,14 @@ fun ShiftCloseScreen(
         )
     }
   }
+  val useSaleValuation = (state.config?.inventoryValuationMethod ?: "SALE_PRICE") != "COST_PRICE"
+  val valuationLabel = if (useSaleValuation) "a p. venta" else "al costo"
+  val productMap = remember(state.products) { state.products.associateBy { it.id } }
   val shiftWriteOffUnits = shiftWriteOffMovements.sumOf { -it.quantityDelta }
-  val shiftWriteOffCostCents = shiftWriteOffMovements.sumOf { (-it.quantityDelta * it.unitCostCents.toDouble()).roundToLong() }
+  val shiftWriteOffValuedCents = shiftWriteOffMovements.sumOf { mv ->
+    val unitVal = if (useSaleValuation) productMap[mv.productId]?.salePriceCents ?: mv.unitCostCents else mv.unitCostCents
+    (-mv.quantityDelta * unitVal.toDouble()).roundToLong()
+  }
 
   val salesCash = shiftSales.filter { it.sale.paymentMethod == PaymentMethod.CASH.label }.sumOf { it.sale.totalCents }
   val salesTransfer = shiftSales.filter {
@@ -458,7 +466,10 @@ fun ShiftCloseScreen(
   }
   val missingUnits = stockDiffs.filter { it.third < 0.0 }.sumOf { -it.third }
   val excessUnits = stockDiffs.filter { it.third > 0.0 }.sumOf { it.third }
-  val stockValueCents = stockDiffs.sumOf { (p, _, delta) -> (delta * p.costPriceCents.toDouble()).roundToLong() }
+  val stockValueCents = stockDiffs.sumOf { (p, _, delta) ->
+    val unitVal = if (useSaleValuation) p.salePriceCents else p.costPriceCents
+    (delta * unitVal.toDouble()).roundToLong()
+  }
 
   // Diferencia de efectivo pura (sin sumar transferencias ni mercancía).
   val cashDiff = counted - expectedCash
@@ -533,7 +544,7 @@ fun ShiftCloseScreen(
           Text("Entradas de mercancía: ${shiftPurchases.size} (${Formatters.formatMoney(shiftPurchases.sumOf { it.purchase.totalCents }, sym)})", color = Color.White, style = MaterialTheme.typography.bodySmall)
           if (shiftWriteOffUnits > 0.0) {
             Text(
-              text = "Bajas / mermas / consumos del turno: -${Formatters.formatQuantity(shiftWriteOffUnits)} u. (-${Formatters.formatMoney(shiftWriteOffCostCents, sym)})",
+              text = "Bajas / mermas / consumos ($valuationLabel): -${Formatters.formatQuantity(shiftWriteOffUnits)} u. (-${Formatters.formatMoney(shiftWriteOffValuedCents, sym)})",
               color = Color(0xFFFCA5A5),
               style = MaterialTheme.typography.bodySmall,
               fontWeight = FontWeight.SemiBold,
@@ -542,9 +553,9 @@ fun ShiftCloseScreen(
           Text(
             text = when {
               missingUnits > 0.0 || excessUnits > 0.0 ->
-                "MERCANCÍA: faltan ${Formatters.formatQuantity(missingUnits)} • sobran ${Formatters.formatQuantity(excessUnits)} • impacto ${Formatters.formatMoney(stockValueCents, sym, includeSign = true)}"
+                "MERCANCÍA ($valuationLabel): faltan ${Formatters.formatQuantity(missingUnits)} • sobran ${Formatters.formatQuantity(excessUnits)} • impacto ${Formatters.formatMoney(stockValueCents, sym, includeSign = true)}"
               shiftWriteOffUnits > 0.0 ->
-                "MERCANCÍA: ${Formatters.formatQuantity(shiftWriteOffUnits)} bajas/consumos registrados (-${Formatters.formatMoney(shiftWriteOffCostCents, sym)})"
+                "MERCANCÍA ($valuationLabel): ${Formatters.formatQuantity(shiftWriteOffUnits)} bajas/consumos (-${Formatters.formatMoney(shiftWriteOffValuedCents, sym)})"
               else -> "MERCANCÍA: Cuadrada"
             },
             color = if (missingUnits > 0.0 || shiftWriteOffUnits > 0.0) Color(0xFFFCA5A5) else nexo.profitContainer,
@@ -579,13 +590,14 @@ fun ShiftCloseScreen(
               )
             }
             if (shiftWriteOffMovements.isNotEmpty()) {
-              Text("Bajas, mermas y consumos (${shiftWriteOffMovements.size}):", style = MaterialTheme.typography.labelMedium, color = nexo.loss, fontWeight = FontWeight.SemiBold)
+              Text("Bajas, mermas y consumos (${shiftWriteOffMovements.size} • $valuationLabel):", style = MaterialTheme.typography.labelMedium, color = nexo.loss, fontWeight = FontWeight.SemiBold)
               val productNameMap = remember(sortedProducts) { sortedProducts.associate { it.id to it.name } }
               shiftWriteOffMovements.forEach { mv ->
                 val pName = productNameMap[mv.productId] ?: "#${mv.productId}"
-                val costImpact = (-mv.quantityDelta * mv.unitCostCents.toDouble()).roundToLong()
+                val unitVal = if (useSaleValuation) productMap[mv.productId]?.salePriceCents ?: mv.unitCostCents else mv.unitCostCents
+                val valuedImpact = (-mv.quantityDelta * unitVal.toDouble()).roundToLong()
                 Text(
-                  text = "• $pName: -${Formatters.formatQuantity(-mv.quantityDelta)} u. (${mv.reason}) • -${Formatters.formatMoney(costImpact, sym)}",
+                  text = "• $pName: -${Formatters.formatQuantity(-mv.quantityDelta)} u. (${mv.reason}) • -${Formatters.formatMoney(valuedImpact, sym)}",
                   style = MaterialTheme.typography.bodySmall,
                 )
               }

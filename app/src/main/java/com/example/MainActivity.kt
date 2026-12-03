@@ -192,6 +192,7 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
   val workShifts by viewModel.workShifts.collectAsStateWithLifecycle()
   val printerMac by viewModel.ticketPrinterMac.collectAsStateWithLifecycle()
   val printerPaperWidthMm by viewModel.printerPaperWidthMm.collectAsStateWithLifecycle()
+  val printerEncoding by viewModel.printerEncoding.collectAsStateWithLifecycle()
   val scannedInventoryProduct by viewModel.scannedInventoryProduct.collectAsStateWithLifecycle()
   val scannedCloseProduct by viewModel.scannedCloseProduct.collectAsStateWithLifecycle()
   val scannedProductCode by viewModel.scannedProductCode.collectAsStateWithLifecycle()
@@ -413,6 +414,7 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
                     onMessage = viewModel::notifyMessage,
                     activeShift = activeShift,
                     onProcessSaleReturn = viewModel::processSaleReturn,
+                    onPrintPartialCut = viewModel::printPartialCutTicket,
                   )
                 }
 
@@ -439,6 +441,12 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
                     onAddCategory = viewModel::addCategory,
                     onRenameCategory = viewModel::renameCategory,
                     onRemoveCategory = viewModel::removeCategory,
+                    printerPaperWidthMm = printerPaperWidthMm,
+                    onPrintAvailableInventoryTicket = viewModel::printInventoryStockTicket,
+                    onSaveAvailableInventoryPdf = viewModel::saveAvailableInventoryPdfToUri,
+                    onShareAvailableInventoryPdf = viewModel::shareAvailableInventoryPdf,
+                    onPrintAvailableInventoryPdf = viewModel::printAvailableInventoryPdf,
+                    onMessage = viewModel::notifyMessage,
                   )
                 }
 
@@ -511,8 +519,10 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
                     onActivateLicenseCode = viewModel::activateLicenseCode,
                     printerMac = printerMac,
                     printerPaperWidthMm = printerPaperWidthMm,
+                    printerEncoding = printerEncoding,
                     onSelectPrinter = viewModel::setTicketPrinterMac,
                     onSelectPrinterPaperWidthMm = viewModel::setPrinterPaperWidthMm,
+                    onSelectPrinterEncoding = viewModel::setPrinterEncoding,
                     onPrintTestTicket = viewModel::printTestTicket,
                     onSaveSettings = viewModel::updateBusinessSettings,
                     onChangePassword = viewModel::changePassword,

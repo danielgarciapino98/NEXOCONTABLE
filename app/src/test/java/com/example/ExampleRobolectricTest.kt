@@ -5,6 +5,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
@@ -286,11 +287,13 @@ class ExampleRobolectricTest {
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("finance_new_purchase_button").performClick()
     composeTestRule.waitUntil(timeoutMillis = 5_000) {
-      composeTestRule.onAllNodesWithTag("purchase_product_search").fetchSemanticsNodes().isNotEmpty()
+      composeTestRule.onAllNodesWithTag("purchase_entry_list").fetchSemanticsNodes().isNotEmpty()
     }
-    composeTestRule.onNodeWithTag("purchase_scan_barcode_button").assertIsDisplayed()
-    composeTestRule.onNodeWithTag("purchase_product_search").performTextInput("Galletas")
+    composeTestRule.onNodeWithTag("purchase_entry_list").performScrollToNode(hasTestTag("purchase_product_search"))
+    composeTestRule.onNodeWithTag("purchase_scan_barcode_button").performScrollTo().assertIsDisplayed()
+    composeTestRule.onNodeWithTag("purchase_product_search").performScrollTo().performTextInput("Galletas")
     composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("purchase_entry_list").performScrollToNode(hasText("Galletas Dulces"))
     composeTestRule.onNodeWithText("Galletas Dulces").assertIsDisplayed()
   }
 
@@ -340,10 +343,11 @@ class ExampleRobolectricTest {
     // Open "Nueva entrada"
     composeTestRule.onNodeWithTag("finance_new_purchase_button").performClick()
     composeTestRule.waitUntil(timeoutMillis = 5_000) {
-      composeTestRule.onAllNodesWithTag("purchase_product_search").fetchSemanticsNodes().isNotEmpty()
+      composeTestRule.onAllNodesWithTag("purchase_entry_list").fetchSemanticsNodes().isNotEmpty()
     }
 
     // Closed shift: Efectivo & Transferencia disabled, Capital+ selected
+    composeTestRule.onNodeWithTag("purchase_entry_list").performScrollToNode(hasTestTag("purchase_payment_chip_cash"))
     composeTestRule.onNodeWithTag("purchase_payment_chip_cash").performScrollTo().assertIsNotEnabled()
     composeTestRule.onNodeWithTag("purchase_payment_chip_transfer").performScrollTo().assertIsNotEnabled()
     composeTestRule.onNodeWithTag("purchase_payment_chip_owner").performScrollTo().assertIsSelected()

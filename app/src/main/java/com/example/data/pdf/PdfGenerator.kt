@@ -1028,6 +1028,7 @@ class PdfGenerator(private val context: Context) {
     expenses: List<ExpenseEntity>,
     cashMovements: List<CashMovementEntity>,
     inventoryMovements: List<InventoryMovementEntity>,
+    products: List<ProductEntity> = emptyList(),
   ): File = withContext(Dispatchers.IO) {
     val dir = File(context.cacheDir, "pdfs").apply { mkdirs() }
     val outFile = File(dir, "Nexo_Balance_Turno_${shift.id}_${System.currentTimeMillis()}.pdf")
@@ -1035,6 +1036,11 @@ class PdfGenerator(private val context: Context) {
     val sym = config.currencySymbol
     val df = config.dateFormatPattern
     val json = runCatching { JSONObject(shift.summaryJson) }.getOrNull()
+    val effectiveValuation = json?.optString("valuationMethod")?.takeIf { it.isNotBlank() }
+      ?: config.inventoryValuationMethod
+    val useSaleValuation = effectiveValuation != "COST_PRICE"
+    val valuationDesc = if (useSaleValuation) "Impacto a precio de venta" else "Impacto al costo promedio"
+    val productMap = products.associateBy { it.id }
 
     val shiftSales = sales.filter { it.sale.shiftId == shift.id }
     val shiftPurchases = purchases.filter { it.purchase.shiftId == shift.id }
@@ -1085,7 +1091,11 @@ class PdfGenerator(private val context: Context) {
     val reportedTransfers = json?.optLong("reportedTransferCents", 0L) ?: 0L
     val transferDiff = json?.optLong("transferDifferenceCents", reportedTransfers - expectedTransfers)
       ?: (reportedTransfers - expectedTransfers)
-    val writeOffCents = json?.optLong("writeOffCents", 0L) ?: 0L
+    val computedWriteOffCents = shiftWriteOffs.sumOf { mv ->
+      val unitVal = if (useSaleValuation) productMap[mv.productId]?.salePriceCents ?: mv.unitCostCents else mv.unitCostCents
+      (-mv.quantityDelta * unitVal.toDouble()).toLong()
+    }
+    val writeOffCents = json?.optLong("writeOffCents", -1L)?.takeIf { it >= 0L } ?: computedWriteOffCents
     val stockDiffCents = json?.optLong("stockDifferenceCents", 0L) ?: 0L
     val totalDigital = salesTransfer + salesTransfermovil
     val totalCashOutflows = expensesCash + purchaseCash + manualOut + returnsCash
@@ -1106,8 +1116,9 @@ class PdfGenerator(private val context: Context) {
       ),
     )
     if (writeOffCents != 0L || stockDiffCents != 0L) {
+      val labelSuffix = if (useSaleValuation) "(P. venta)" else "(Costo)"
       kpis += ReportKpi(
-        "Impacto Bajas / Inventario",
+        "Impacto Bajas / Inv. $labelSuffix",
         Formatters.formatMoney(if (stockDiffCents != 0L) stockDiffCents else -writeOffCents, sym, includeSign = true),
         if (writeOffCents > 0L || stockDiffCents < 0L) redColor else greenColor,
       )
@@ -1350,7 +1361,7 @@ class PdfGenerator(private val context: Context) {
     if (writeOffCents != 0L || stockDiffCents != 0L) {
       summaryRows += listOf(
         "Bajas y ajuste inventario",
-        "Impacto al costo promedio",
+        valuationDesc,
         Formatters.formatMoney(if (stockDiffCents != 0L) stockDiffCents else -writeOffCents, sym, includeSign = true),
       )
     }
@@ -1418,7 +1429,8 @@ class PdfGenerator(private val context: Context) {
       )
     }
     shiftWriteOffs.forEach { m ->
-      val impact = (m.quantityDelta * m.unitCostCents.toDouble()).toLong()
+      val unitVal = if (useSaleValuation) productMap[m.productId]?.salePriceCents ?: m.unitCostCents else m.unitCostCents
+      val impact = (m.quantityDelta * unitVal.toDouble()).toLong()
       opRows += listOf(
         Formatters.formatDateTime(m.timestamp, df),
         "${m.productNameSnapshot} (${Formatters.formatQuantity(m.quantityDelta)})",
@@ -1505,5 +1517,63 @@ class PdfGenerator(private val context: Context) {
     doc.close()
     logoBitmap?.recycle()
     out
+  }
+
+  /** Exporta un informe PDF con los productos activos con stock > 0 ordenados alfabéticamente. */
+  suspend fun generateAvailableInventoryPdf(
+    products: List<ProductEntity>,
+    config: BusinessConfigEntity,
+  ): File = withContext(Dispatchers.IO) {
+    val sym = config.currencySymbol
+    val useCost = config.inventoryValuationMethod == "COST_PRICE"
+    val valuationLabel = if (useCost) "Costo promedio" else "Precio de venta"
+    val available = products
+      .filter { it.isActive && it.stock > 0.0 }
+      .sortedBy { it.name.lowercase() }
+
+    val totalUnits = available.sumOf { it.stock }
+    val totalValCents = available.sumOf { p ->
+      val unitVal = if (useCost) p.costPriceCents else p.salePriceCents
+      (p.stock * unitVal.toDouble()).toLong()
+    }
+
+    val now = System.currentTimeMillis()
+    val payload = ReportPayload(
+      type = ReportType.INVENTORY,
+      config = config,
+      fromMs = now,
+      toMs = now,
+      kpis = listOf(
+        ReportKpi("Productos Disponibles", "${available.size}", navyColor),
+        ReportKpi("Unidades Totales", Formatters.formatQuantity(totalUnits), blueColor),
+        ReportKpi("Valor Total ($valuationLabel)", Formatters.formatMoney(totalValCents, sym), greenColor),
+      ),
+      chartTitle = "Top Productos por Valor Disponible ($valuationLabel)",
+      chartBars = available
+        .sortedByDescending { p ->
+          val unitVal = if (useCost) p.costPriceCents else p.salePriceCents
+          (p.stock * unitVal.toDouble()).toLong()
+        }
+        .take(6)
+        .map { p ->
+          val unitVal = if (useCost) p.costPriceCents else p.salePriceCents
+          ReportChartBar(p.name.take(12), (p.stock * unitVal.toDouble()).toLong(), blueColor)
+        },
+      columns = listOf("Código", "Producto", "Stock", "P. Unit.", "Total ($valuationLabel)"),
+      columnWeights = listOf(1.0f, 2.2f, 0.9f, 1.1f, 1.2f),
+      rows = available.map { p ->
+        val unitVal = if (useCost) p.costPriceCents else p.salePriceCents
+        val lineVal = (p.stock * unitVal.toDouble()).toLong()
+        listOf(
+          p.code,
+          p.name,
+          Formatters.formatQuantity(p.stock),
+          Formatters.formatMoney(unitVal, sym),
+          Formatters.formatMoney(lineVal, sym),
+        )
+      },
+      footnote = "Solo productos activos con stock > 0 ordenados alfabéticamente • Criterio: $valuationLabel",
+    )
+    generateReportPdf(payload)
   }
 }

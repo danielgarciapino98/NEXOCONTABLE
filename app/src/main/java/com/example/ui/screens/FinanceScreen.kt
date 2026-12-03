@@ -791,22 +791,20 @@ private fun NewPurchaseDialog(
 
         // Scrollable LazyColumn Content (handles 500+ items effortlessly)
         LazyColumn(
-          modifier = Modifier.weight(1f),
+          modifier = Modifier.weight(1f).testTag("purchase_entry_list"),
           contentPadding = PaddingValues(14.dp),
           verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
           item {
-            OutlinedTextField(
-              value = supplier,
-              onValueChange = { supplier = it; errorText = null },
-              label = { Text("Proveedor") },
-              singleLine = true,
-              modifier = Modifier.fillMaxWidth().testTag("purchase_supplier_input"),
-            )
-          }
-
-          item {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+              OutlinedTextField(
+                value = supplier,
+                onValueChange = { supplier = it; errorText = null },
+                label = { Text("Proveedor") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("purchase_supplier_input"),
+              )
+
               Surface(
                 onClick = { showDatePicker = true },
                 shape = MaterialTheme.shapes.small,
@@ -814,13 +812,13 @@ private fun NewPurchaseDialog(
                 border = BorderStroke(1.dp, nexo.cardBorder),
                 modifier = Modifier
                   .fillMaxWidth()
-                  .heightIn(min = 52.dp)
+                  .heightIn(min = 48.dp)
                   .testTag("purchase_date_button"),
               ) {
                 Row(
                   modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
                   verticalAlignment = Alignment.CenterVertically,
                   horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
@@ -868,33 +866,31 @@ private fun NewPurchaseDialog(
                 Spacer(Modifier.width(6.dp))
                 Text("Nuevo producto", maxLines = 1, softWrap = false, textAlign = TextAlign.Center)
               }
-            }
-          }
 
-          item {
-            OutlinedTextField(
-              value = productSearch,
-              onValueChange = {
-                productSearch = it
-                showCatalogPicker = true
-              },
-              label = { Text("Buscar producto (nombre o código)") },
-              placeholder = { Text("Escribe, escanea o usa pistola...") },
-              leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
-              trailingIcon = {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                  ClearTextButton(value = productSearch, onClear = { productSearch = "" })
-                  IconButton(
-                    onClick = { showCameraScanner = true },
-                    modifier = Modifier.testTag("purchase_scan_barcode_button"),
-                  ) {
-                    Icon(Icons.Outlined.QrCodeScanner, contentDescription = "Escanear código con cámara")
+              OutlinedTextField(
+                value = productSearch,
+                onValueChange = {
+                  productSearch = it
+                  showCatalogPicker = true
+                },
+                label = { Text("Buscar producto (nombre o código)") },
+                placeholder = { Text("Escribe, escanea o usa pistola...") },
+                leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
+                trailingIcon = {
+                  Row(verticalAlignment = Alignment.CenterVertically) {
+                    ClearTextButton(value = productSearch, onClear = { productSearch = "" })
+                    IconButton(
+                      onClick = { showCameraScanner = true },
+                      modifier = Modifier.testTag("purchase_scan_barcode_button"),
+                    ) {
+                      Icon(Icons.Outlined.QrCodeScanner, contentDescription = "Escanear código con cámara")
+                    }
                   }
-                }
-              },
-              singleLine = true,
-              modifier = Modifier.fillMaxWidth().testTag("purchase_product_search"),
-            )
+                },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("purchase_product_search"),
+              )
+            }
           }
 
           if (!infoBanner.isNullOrBlank()) {

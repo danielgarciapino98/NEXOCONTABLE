@@ -26,6 +26,7 @@ import com.example.data.local.ExpenseCategory
 import com.example.data.local.MovementType
 import com.example.data.local.NexoDatabase
 import com.example.data.local.PaymentMethod
+import com.example.data.local.PrinterTextEncoding
 import com.example.data.local.SessionPreferences
 import com.example.data.pdf.PdfGenerator
 import com.example.data.pdf.ReportType
@@ -35,6 +36,7 @@ import com.example.data.repository.PurchaseCartLine
 import com.example.data.repository.SaleCartLine
 import com.example.data.repository.SaleReturnLine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.After
@@ -252,7 +254,7 @@ class NexoBusinessLogicTest {
       currencySymbol = "$",
       initialCashCents = 100_000L, // $1,000.00
     ).getOrThrow()
-    repository.openShift(0L, "test", "admin").getOrThrow()
+    repository.openShift(100_000L, "test", "admin").getOrThrow()
 
     val product = repository.saveProduct(
       existingId = null,
@@ -362,9 +364,9 @@ class NexoBusinessLogicTest {
       performedBy = "admin",
     ).getOrThrow()
 
-    // Cash balance: $1000 opening - $200 cash purchase + $625 sale - $15 expense - $75 transfer entry = $1,335.00 (133,500 cents)
+    // Cash balance: $1000 setup - $200 cash purchase + $625 sale - $15 expense = $1,410.00 (141,000 cents; transfer purchase covered by Capital+)
     val cashSummary = repository.computeCashSummary(repository.cashMovementsFlow.first())
-    assertEquals(133_500L, cashSummary.availableBalanceCents)
+    assertEquals(141_000L, cashSummary.availableBalanceCents)
 
     val config = repository.getBusinessConfig()!!
     val profitReport = pdfGenerator.buildReportPayload(
@@ -854,6 +856,7 @@ class NexoBusinessLogicTest {
         NexoDatabase.MIGRATION_3_4,
         NexoDatabase.MIGRATION_4_5,
         NexoDatabase.MIGRATION_5_6,
+        NexoDatabase.MIGRATION_6_7,
       )
       .allowMainThreadQueries()
       .build()
@@ -1018,17 +1021,8 @@ class NexoBusinessLogicTest {
       performedBy = "admin",
     ).getOrThrow()
 
-    // Purchase 5 units via Transfer (-500), sell 3 units via Transfermovil (+750)
+    // Sell 3 units via Transfermovil (+750), then purchase 5 units via Transfer (-500)
     val now = System.currentTimeMillis()
-    repository.confirmPurchase(
-      supplierName = "Prov",
-      purchaseDate = now,
-      lines = listOf(PurchaseCartLine(prod.id, 5.0, 100L)),
-      paymentMethod = PaymentMethod.TRANSFER,
-      notes = "",
-      performedBy = "admin",
-    ).getOrThrow() // -500 bank/TM
-
     repository.confirmSale(
       lines = listOf(SaleCartLine(prod.id, 3.0)),
       discountCents = 0L,
@@ -1037,6 +1031,15 @@ class NexoBusinessLogicTest {
       notes = "",
       performedBy = "admin",
     ).getOrThrow() // +750 bank/TM
+
+    repository.confirmPurchase(
+      supplierName = "Prov",
+      purchaseDate = now,
+      lines = listOf(PurchaseCartLine(prod.id, 5.0, 100L)),
+      paymentMethod = PaymentMethod.TRANSFER,
+      notes = "",
+      performedBy = "admin",
+    ).getOrThrow() // -500 bank/TM
 
     repository.recordManualCashMovement(
       isIncome = false,
@@ -1081,7 +1084,7 @@ class NexoBusinessLogicTest {
       currencySymbol = "CUP ",
       initialCashCents = 50_000L,
     ).getOrThrow()
-    val shiftId = repository.openShift(0L, "Apertura", "admin").getOrThrow()
+    val shiftId = repository.openShift(50_000L, "Apertura", "admin").getOrThrow()
 
     val prod = repository.saveProduct(
       existingId = null,
@@ -1512,7 +1515,7 @@ class NexoBusinessLogicTest {
       expenses = expenses,
     )
     assertTrue(ticket58.contains("1,000,150.00"))
-    assertTrue(ticket58.contains("Bajas / Mermas:"))
+    assertTrue(ticket58.contains("Bajas (P. venta):"))
     assertTrue(ticket58.contains("Aceite Vegetal"))
     assertTrue(ticket58.contains("Stock bajo al cierre"))
     assertTrue(ticket58.lines().all { it.length <= 32 })
@@ -1657,13 +1660,33 @@ class NexoBusinessLogicTest {
     assertEquals(0L, repository.getShift(shiftId)!!.expectedCashCents)
   }
 
+  private suspend fun waitUntilAppState(
+    vm: NexoViewModel,
+    timeoutMs: Long = 5_000L,
+    predicate: (com.example.ui.NexoAppState) -> Boolean,
+  ) {
+    val job = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launch {
+      vm.appState.collect {}
+    }
+    try {
+      val deadline = System.currentTimeMillis() + timeoutMs
+      while (!predicate(vm.appState.value) && System.currentTimeMillis() < deadline) {
+        org.robolectric.shadows.ShadowLooper.idleMainLooper()
+        kotlinx.coroutines.delay(15L)
+      }
+      assertTrue("Timed out waiting for NexoViewModel.appState", predicate(vm.appState.value))
+    } finally {
+      job.cancel()
+    }
+  }
+
   @Test
   fun `finance HID scan is ignored until Nueva entrada dialog is open`() = runBlocking {
     repository.setupBusinessAndAdmin("Tienda Scan", "Ana", "admin", "1234", "CUP", "CUP ", 0L).getOrThrow()
     repository.saveProduct(null, "EXIST-1", "Jugo Mango", "", "Bebidas", 100L, 200L, 5.0, 1.0, performedBy = "admin").getOrThrow()
 
     val vm = NexoViewModel(repository, backupManager, pdfGenerator, imageStore)
-    vm.appState.first { it.products.isNotEmpty() }
+    waitUntilAppState(vm) { it.products.isNotEmpty() }
     vm.setCurrentRoute("finance")
 
     // Before opening "Nueva entrada" -> scan does nothing
@@ -1689,7 +1712,7 @@ class NexoBusinessLogicTest {
     val p1 = repository.saveProduct(null, "TAB-1", "Café", "", "Bebidas", 100L, 200L, 20.0, 1.0, performedBy = "admin").getOrThrow()
 
     val vm = NexoViewModel(repository, backupManager, pdfGenerator, imageStore)
-    vm.appState.first { it.products.isNotEmpty() }
+    waitUntilAppState(vm) { it.products.isNotEmpty() }
 
     assertEquals(listOf(1), vm.saleCartTabs.value.map { it.clientNumber })
     vm.createSaleCart() // 2
@@ -1710,7 +1733,11 @@ class NexoBusinessLogicTest {
     assertTrue(vm.addToSaleCart(p1, 1.0))
     var finished = false
     vm.confirmSale(0L, PaymentMethod.CASH, 200L, "", "", null) { finished = true }
-    vm.appState.first { it.sales.isNotEmpty() }
+    val deadline = System.currentTimeMillis() + 5_000L
+    while (!finished && System.currentTimeMillis() < deadline) {
+      org.robolectric.shadows.ShadowLooper.idleMainLooper()
+      kotlinx.coroutines.delay(15L)
+    }
     assertTrue(finished)
     assertEquals(listOf(1, 2, 3), vm.saleCartTabs.value.map { it.clientNumber })
   }
@@ -1766,8 +1793,8 @@ class NexoBusinessLogicTest {
 
     val cfg = repository.getBusinessConfig()!!
     val receiptTxt = TicketPrinter.salePreview(saleAfter, cfg, 58)
-    assertTrue(receiptTxt.contains("DEVOLUCION"))
-    assertTrue(receiptTxt.contains("NETO COBRADO:"))
+    assertTrue(receiptTxt.contains("Devuelto:"))
+    assertTrue(receiptTxt.contains("TOTAL NETO:"))
 
     val shiftTicket = TicketPrinter.shiftPreview(
       shift = repository.getShift(shiftId)!!,
@@ -1805,6 +1832,167 @@ class NexoBusinessLogicTest {
 
     repository.removeCategory("Líquidos").getOrThrow()
     assertEquals("General", db.productDao().getById(p.id)!!.category)
+  }
+
+  @Test
+  fun `TicketPrinter encodeLineBytes preserves Spanish accents and enie in PC858 and WPC1252 and normalizes in ASCII`() {
+    val sample = "Piña café ÁÉÍÓÚ ñÑ üÜ ¿¡"
+
+    val pc858 = TicketPrinter.encodeLineBytes(sample, PrinterTextEncoding.PC858)
+    assertEquals(0xA4.toByte(), pc858[2]) // ñ
+    assertEquals(0x82.toByte(), pc858[8]) // é
+    assertEquals(0xA5.toByte(), pc858[17]) // Ñ
+    assertEquals(0xA8.toByte(), pc858[22]) // ¿
+    assertEquals(0xAD.toByte(), pc858[23]) // ¡
+
+    val wpc1252 = TicketPrinter.encodeLineBytes(sample, PrinterTextEncoding.WPC1252)
+    assertEquals(0xF1.toByte(), wpc1252[2]) // ñ
+    assertEquals(0xE9.toByte(), wpc1252[8]) // é
+    assertEquals(0xD1.toByte(), wpc1252[17]) // Ñ
+
+    val ascii = TicketPrinter.encodeLineBytes(sample, PrinterTextEncoding.ASCII)
+    assertEquals("Pina cafe AEIOU nN uU ?!", String(ascii, StandardCharsets.US_ASCII))
+  }
+
+  @Test
+  fun `openShift starts with explicit 0 opening cash even on the first shift or after previous shift cash`() = runBlocking {
+    repository.setupBusinessAndAdmin("Tienda Cero", "Ana", "admin", "1234", "CUP", "CUP ", 50_000L).getOrThrow()
+
+    val firstShiftId = repository.openShift(0L, "Turno 1 en cero", "admin").getOrThrow()
+    assertEquals(0L, repository.getShift(firstShiftId)!!.openingCashCents)
+
+    val prod = repository.saveProduct(null, "ZERO-1", "Agua", "", "Bebidas", 100L, 500L, 10.0, 1.0, performedBy = "admin").getOrThrow()
+    repository.confirmSale(
+      lines = listOf(SaleCartLine(prod.id, 2.0)),
+      discountCents = 0L,
+      paymentMethod = PaymentMethod.CASH,
+      amountPaidCents = 1_000L,
+      notes = "",
+      performedBy = "admin",
+    ).getOrThrow()
+
+    repository.closeShift(
+      shiftId = firstShiftId,
+      countedCashCents = 1_000L,
+      breakdownJson = "[]",
+      notes = "",
+      username = "admin",
+    ).getOrThrow()
+
+    // Second shift explicitly opened with 0L must stay 0L (not inherited 1_000L)
+    val secondShiftId = repository.openShift(0L, "Turno 2 en cero", "admin").getOrThrow()
+    assertEquals(0L, repository.getShift(secondShiftId)!!.openingCashCents)
+  }
+
+  @Test
+  fun `closeShift, shiftPreview, and generateShiftReportPdf value write-offs and consumption at SALE_PRICE when configured`() = runBlocking {
+    repository.setupBusinessAndAdmin("Tienda Valor", "Ana", "admin", "1234", "CUP", "CUP ", 0L).getOrThrow()
+    repository.updateBusinessSettings("Tienda Valor", "Ana", "CUP", "CUP ", "dd/MM/yyyy", "", "", "SALE_PRICE").getOrThrow()
+
+    val shiftId = repository.openShift(0L, "Turno valor venta", "admin").getOrThrow()
+    // Cost = 100.00 (10,000), Sale = 250.00 (25,000)
+    val prod = repository.saveProduct(null, "VAL-1", "Café Molido", "", "Despensa", 10_000L, 25_000L, 10.0, 1.0, performedBy = "admin").getOrThrow()
+
+    // Owner consumption / write-off of 2 units -> at SALE_PRICE = 500.00 (50,000 cents), at COST = 200.00 (20,000 cents)
+    repository.recordInventoryMovement(
+      productId = prod.id,
+      type = MovementType.LOSS,
+      quantity = 2.0,
+      reason = "Consumo dueño",
+      performedBy = "admin",
+    ).getOrThrow()
+
+    repository.closeShift(
+      shiftId = shiftId,
+      countedCashCents = 0L,
+      breakdownJson = "[]",
+      notes = "",
+      username = "admin",
+    ).getOrThrow()
+
+    val closed = repository.getShift(shiftId)!!
+    val json = JSONObject(closed.summaryJson)
+    assertEquals("SALE_PRICE", json.getString("valuationMethod"))
+    assertEquals(50_000L, json.getLong("writeOffCents"))
+
+    val cfg = repository.getBusinessConfig()!!
+    val products = repository.productsFlow.first()
+    val ticket = TicketPrinter.shiftPreview(
+      shift = closed,
+      symbol = cfg.currencySymbol,
+      dateFormat = cfg.dateFormatPattern,
+      paperWidthMm = 58,
+      businessName = cfg.businessName,
+      sales = repository.salesFlow.first(),
+      purchases = repository.purchasesFlow.first(),
+      expenses = repository.expensesFlow.first(),
+      writeOffMovements = repository.movementsFlow.first(),
+      cashMovements = repository.cashMovementsFlow.first(),
+      valuationMethod = cfg.inventoryValuationMethod,
+      products = products,
+    )
+    assertTrue(ticket.contains("Bajas (P. venta):"))
+    assertTrue(ticket.contains("500.00"))
+
+    val pdf = pdfGenerator.generateShiftReportPdf(
+      shift = closed,
+      config = cfg,
+      sales = repository.salesFlow.first(),
+      purchases = repository.purchasesFlow.first(),
+      expenses = repository.expensesFlow.first(),
+      cashMovements = repository.cashMovementsFlow.first(),
+      inventoryMovements = repository.movementsFlow.first(),
+      products = products,
+    )
+    assertTrue(pdf.exists() && pdf.readText().startsWith("%PDF-"))
+  }
+
+  @Test
+  fun `buildScaledSalesCutDraft scales real shift sales proportionally to target percent without modifying database state`() = runBlocking {
+    repository.setupBusinessAndAdmin("Tienda Corte", "Ana", "admin", "1234", "CUP", "CUP ", 0L).getOrThrow()
+    val shiftId = repository.openShift(0L, "Turno corte", "admin").getOrThrow()
+    val p1 = repository.saveProduct(null, "COR-1", "Refresco Cola", "", "Bebidas", 100L, 1_000L, 50.0, 2.0, performedBy = "admin").getOrThrow()
+    val p2 = repository.saveProduct(null, "COR-2", "Galleta Dulce", "", "Snacks", 50L, 500L, 50.0, 2.0, performedBy = "admin").getOrThrow()
+
+    // 10 x 10.00 = 100.00 (10,000) Cash + 20 x 5.00 = 100.00 (10,000) Transfer -> Total 200.00 (20,000)
+    repository.confirmSale(listOf(SaleCartLine(p1.id, 10.0)), 0L, PaymentMethod.CASH, 10_000L, "", "admin").getOrThrow()
+    repository.confirmSale(listOf(SaleCartLine(p2.id, 20.0)), 0L, PaymentMethod.TRANSFER, 10_000L, "", "admin").getOrThrow()
+
+    val shiftSales = repository.salesFlow.first().filter { it.sale.shiftId == shiftId }
+    val draft10 = TicketPrinter.buildScaledSalesCutDraft(shiftSales, 10.0)
+    assertEquals(10.0, draft10.percent, 0.01)
+    assertEquals(20_000L, draft10.realSalesTotalCents)
+    assertEquals(2_000L, draft10.totalCents)
+    assertEquals(1_000L, draft10.cashSalesCents)
+    assertEquals(1_000L, draft10.transferSalesCents)
+
+    val cfg = repository.getBusinessConfig()!!
+    val preview = TicketPrinter.partialSalesCutPreview(draft10, repository.getShift(shiftId), cfg, 58)
+    assertTrue(preview.contains("CORTE DE VENTAS (10%)"))
+    assertTrue(preview.contains("20.00"))
+
+    // Database state unchanged
+    assertEquals(2, repository.salesFlow.first().size)
+  }
+
+  @Test
+  fun `inventoryStockPreview and generateAvailableInventoryPdf include only active products with stock greater than zero alphabetically`() = runBlocking {
+    repository.setupBusinessAndAdmin("Tienda Export", "Ana", "admin", "1234", "CUP", "CUP ", 0L).getOrThrow()
+    repository.saveProduct(null, "Z-1", "Zumo Naranja", "", "Bebidas", 100L, 250L, 4.0, 1.0, performedBy = "admin").getOrThrow()
+    repository.saveProduct(null, "A-1", "Arroz Blanco", "", "Granos", 200L, 400L, 6.0, 1.0, performedBy = "admin").getOrThrow()
+    repository.saveProduct(null, "M-0", "Mantequilla Agotada", "", "Lácteos", 300L, 500L, 0.0, 1.0, performedBy = "admin").getOrThrow()
+
+    val cfg = repository.getBusinessConfig()!!
+    val products = repository.productsFlow.first()
+    val preview = TicketPrinter.inventoryStockPreview(products, cfg, 58)
+
+    assertTrue(preview.contains("Arroz Blanco"))
+    assertTrue(preview.contains("Zumo Naranja"))
+    assertFalse(preview.contains("Mantequilla Agotada"))
+    assertTrue(preview.indexOf("Arroz Blanco") < preview.indexOf("Zumo Naranja"))
+
+    val pdf = pdfGenerator.generateAvailableInventoryPdf(products, cfg)
+    assertTrue(pdf.exists() && pdf.readText().startsWith("%PDF-"))
   }
 }
 

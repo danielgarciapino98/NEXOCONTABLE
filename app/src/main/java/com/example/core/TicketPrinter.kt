@@ -10,6 +10,7 @@ import com.example.data.local.ExpenseEntity
 import com.example.data.local.InventoryMovementEntity
 import com.example.data.local.MovementType
 import com.example.data.local.PaymentMethod
+import com.example.data.local.PrinterTextEncoding
 import com.example.data.local.ProductEntity
 import com.example.data.local.PurchaseWithItems
 import com.example.data.local.SaleWithItems
@@ -20,13 +21,44 @@ import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.OutputStream
-import java.nio.charset.Charset
+import java.text.Normalizer
 import java.util.UUID
+import kotlin.math.abs
+import kotlin.math.floor
+import kotlin.math.roundToLong
+
+data class PartialCutLine(
+  val id: String,
+  val productCode: String,
+  val productName: String,
+  val quantity: Double,
+  val unitPriceCents: Long,
+) {
+  val lineTotalCents: Long get() = (quantity * unitPriceCents.toDouble()).roundToLong()
+}
+
+data class PartialCutDraft(
+  val percent: Double,
+  val realSalesTotalCents: Long,
+  val lines: List<PartialCutLine>,
+  val cashSalesCents: Long,
+  val transferSalesCents: Long,
+  val cardSalesCents: Long,
+  val notes: String = "",
+) {
+  val totalCents: Long
+    get() = if (lines.isNotEmpty()) {
+      lines.sumOf { it.lineTotalCents }
+    } else {
+      cashSalesCents + transferSalesCents + cardSalesCents
+    }
+}
 
 /** Impresión ESC/POS sobre impresora Bluetooth SPP clásica (58 mm / 80 mm). */
 class TicketPrinter(
   private val macAddress: String?,
   private val paperWidthMm: Int = 58,
+  private val encoding: PrinterTextEncoding = PrinterTextEncoding.PC858,
 ) {
 
   private val columns: Int = columnsForWidth(paperWidthMm)
@@ -34,14 +66,103 @@ class TicketPrinter(
   companion object {
     private val SPP_UUID: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
 
+    private val PC858_CHAR_MAP: Map<Char, Byte> = mapOf(
+      'á' to 0xA0.toByte(),
+      'é' to 0x82.toByte(),
+      'í' to 0xA1.toByte(),
+      'ó' to 0xA2.toByte(),
+      'ú' to 0xA3.toByte(),
+      'Á' to 0xB5.toByte(),
+      'É' to 0x90.toByte(),
+      'Í' to 0xD6.toByte(),
+      'Ó' to 0xE0.toByte(),
+      'Ú' to 0xE9.toByte(),
+      'ñ' to 0xA4.toByte(),
+      'Ñ' to 0xA5.toByte(),
+      'ü' to 0x81.toByte(),
+      'Ü' to 0x9A.toByte(),
+      '¿' to 0xA8.toByte(),
+      '¡' to 0xAD.toByte(),
+      '€' to 0xD5.toByte(),
+      '°' to 0xF8.toByte(),
+      'º' to 0xA7.toByte(),
+      'ª' to 0xA6.toByte(),
+      '•' to '*'.code.toByte(),
+    )
+
+    private val WPC1252_CHAR_MAP: Map<Char, Byte> = mapOf(
+      'á' to 0xE1.toByte(),
+      'é' to 0xE9.toByte(),
+      'í' to 0xED.toByte(),
+      'ó' to 0xF3.toByte(),
+      'ú' to 0xFA.toByte(),
+      'Á' to 0xC1.toByte(),
+      'É' to 0xC9.toByte(),
+      'Í' to 0xCD.toByte(),
+      'Ó' to 0xD3.toByte(),
+      'Ú' to 0xDA.toByte(),
+      'ñ' to 0xF1.toByte(),
+      'Ñ' to 0xD1.toByte(),
+      'ü' to 0xFC.toByte(),
+      'Ü' to 0xDC.toByte(),
+      '¿' to 0xBF.toByte(),
+      '¡' to 0xA1.toByte(),
+      '€' to 0x80.toByte(),
+      '°' to 0xB0.toByte(),
+      'º' to 0xBA.toByte(),
+      'ª' to 0xAA.toByte(),
+      '•' to '*'.code.toByte(),
+    )
+
+    fun escPosSelectCodePage(encoding: PrinterTextEncoding): ByteArray {
+      return byteArrayOf(0x1B, 0x74, encoding.escTCode.toByte())
+    }
+
+    fun stripSpanishAccents(text: String): String {
+      val replaced = text
+        .replace('ñ', 'n')
+        .replace('Ñ', 'N')
+        .replace('¿', '?')
+        .replace('¡', '!')
+        .replace('•', '*')
+        .replace('°', 'o')
+        .replace('º', 'o')
+        .replace('ª', 'a')
+      val decomposed = Normalizer.normalize(replaced, Normalizer.Form.NFD)
+      return decomposed.replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
+    }
+
+    fun encodeLineBytes(text: String, encoding: PrinterTextEncoding): ByteArray {
+      if (encoding == PrinterTextEncoding.ASCII) {
+        val clean = stripSpanishAccents(text)
+        return ByteArray(clean.length) { i ->
+          val code = clean[i].code
+          if (code in 0x20..0x7E) code.toByte() else '?'.code.toByte()
+        }
+      }
+      val table = if (encoding == PrinterTextEncoding.WPC1252) WPC1252_CHAR_MAP else PC858_CHAR_MAP
+      val out = ArrayList<Byte>(text.length)
+      for (ch in text) {
+        val code = ch.code
+        when {
+          code in 0x20..0x7E -> out += code.toByte()
+          table.containsKey(ch) -> out += table.getValue(ch)
+          else -> {
+            val fallback = stripSpanishAccents(ch.toString())
+            for (fc in fallback) {
+              val fCode = fc.code
+              out += if (fCode in 0x20..0x7E) fCode.toByte() else '?'.code.toByte()
+            }
+          }
+        }
+      }
+      return out.toByteArray()
+    }
+
     fun columnsForWidth(paperWidthMm: Int): Int = if (paperWidthMm >= 80) 48 else 32
 
     fun separator(cols: Int = 32): String = "-".repeat(cols.coerceAtLeast(16))
 
-    /**
-     * Formatea una fila etiqueta-valor adaptada al ancho de papel sin truncar cifras grandes.
-     * Si cabe en una línea, alinea el valor a la derecha; si no, envuelve la etiqueta y coloca el monto completo debajo.
-     */
     fun formatRow(left: String, right: String, cols: Int = 32): List<String> {
       val cleanLeft = left.trim()
       val cleanRight = right.trim()
@@ -79,12 +200,263 @@ class TicketPrinter(
       val cols = columnsForWidth(paperWidthMm)
       return buildString {
         wrapLine(config.businessName, cols).forEach { appendLine(it) }
-        appendLine("Prueba de impresion (${if (paperWidthMm >= 80) "80 mm" else "58 mm"})")
+        appendLine("Prueba de impresión (${if (paperWidthMm >= 80) "80 mm" else "58 mm"})")
         appendLine("Nexo Contable • $cols columnas")
+        appendLine("Acentos: áéíóú ÁÉÍÓÚ ñÑ üÜ ¿¡")
         appendLine(separator(cols))
         formatRow("Ejemplo monto:", Formatters.formatMoney(123456789L, config.currencySymbol), cols).forEach { appendLine(it) }
         appendLine(separator(cols))
       }
+    }
+
+    private data class AggregatedSoldItem(
+      val id: String,
+      val code: String,
+      val name: String,
+      val unitPriceCents: Long,
+      val realQty: Double,
+    )
+
+    fun buildScaledSalesCutDraft(
+      shiftSales: List<SaleWithItems>,
+      percent: Double,
+    ): PartialCutDraft {
+      val clampedPct = percent.coerceIn(1.0, 100.0)
+      val factor = clampedPct / 100.0
+
+      val realSalesTotalCents = shiftSales.sumOf { it.sale.netTotalCents }
+      val realCashCents = shiftSales
+        .filter { it.sale.paymentMethod == PaymentMethod.CASH.label }
+        .sumOf { it.sale.netTotalCents }
+      val realTransferCents = shiftSales
+        .filter {
+          it.sale.paymentMethod == PaymentMethod.TRANSFER.label ||
+            it.sale.paymentMethod == PaymentMethod.TRANSFERMOVIL.label
+        }
+        .sumOf { it.sale.netTotalCents }
+      val realCardCents = shiftSales
+        .filter { it.sale.paymentMethod == PaymentMethod.CARD.label }
+        .sumOf { it.sale.netTotalCents }
+
+      val grouped = linkedMapOf<String, AggregatedSoldItem>()
+      for (saleWithItems in shiftSales) {
+        for (item in saleWithItems.items) {
+          val netQty = (item.quantity - item.returnedQuantity).coerceAtLeast(0.0)
+          if (netQty <= 0.0001) continue
+          val key = "${item.productId}_${item.unitPriceCents}"
+          val prev = grouped[key]
+          grouped[key] = if (prev == null) {
+            AggregatedSoldItem(
+              id = key,
+              code = item.productCodeSnapshot,
+              name = item.productNameSnapshot,
+              unitPriceCents = item.unitPriceCents,
+              realQty = netQty,
+            )
+          } else {
+            prev.copy(realQty = prev.realQty + netQty)
+          }
+        }
+      }
+
+      val candidates = grouped.values.toList()
+      if (candidates.isEmpty() || realSalesTotalCents <= 0L) {
+        return PartialCutDraft(
+          percent = clampedPct,
+          realSalesTotalCents = realSalesTotalCents,
+          lines = emptyList(),
+          cashSalesCents = (realCashCents * factor).roundToLong(),
+          transferSalesCents = (realTransferCents * factor).roundToLong(),
+          cardSalesCents = (realCardCents * factor).roundToLong(),
+        )
+      }
+
+      val scaledLines = if (clampedPct >= 99.99) {
+        candidates.map { c ->
+          PartialCutLine(
+            id = c.id,
+            productCode = c.code,
+            productName = c.name,
+            quantity = c.realQty,
+            unitPriceCents = c.unitPriceCents,
+          )
+        }
+      } else {
+        val targetCents = (realSalesTotalCents.toDouble() * factor).roundToLong()
+        val workingQtys = DoubleArray(candidates.size) { idx ->
+          val c = candidates[idx]
+          val raw = c.realQty * factor
+          val isWholeUnit = abs(c.realQty - c.realQty.roundToLong().toDouble()) < 0.001
+          if (isWholeUnit) floor(raw) else ((raw * 100.0).roundToLong() / 100.0)
+        }
+
+        fun currentSum(): Long {
+          var s = 0L
+          for (i in candidates.indices) {
+            s += (workingQtys[i] * candidates[i].unitPriceCents.toDouble()).roundToLong()
+          }
+          return s
+        }
+
+        // Greedy pass to bring sum as close as possible to targetCents without exceeding realQty
+        var bestSum = currentSum()
+        if (bestSum < targetCents) {
+          val orderByPriceDesc = candidates.indices.sortedByDescending { candidates[it].unitPriceCents }
+          for (idx in orderByPriceDesc) {
+            val c = candidates[idx]
+            val step = if (abs(c.realQty - c.realQty.roundToLong().toDouble()) < 0.001) 1.0 else 0.5
+            while (workingQtys[idx] + step <= c.realQty + 0.0001) {
+              val nextTotal = bestSum + (step * c.unitPriceCents.toDouble()).roundToLong()
+              if (abs(nextTotal - targetCents) <= abs(bestSum - targetCents)) {
+                workingQtys[idx] += step
+                bestSum = nextTotal
+              } else {
+                break
+              }
+            }
+          }
+        }
+
+        val picked = candidates.indices.mapNotNull { idx ->
+          val q = workingQtys[idx]
+          if (q <= 0.0001) null
+          else {
+            val c = candidates[idx]
+            PartialCutLine(
+              id = c.id,
+              productCode = c.code,
+              productName = c.name,
+              quantity = q,
+              unitPriceCents = c.unitPriceCents,
+            )
+          }
+        }
+        if (picked.isEmpty()) {
+          val closest = candidates.minByOrNull { abs(it.unitPriceCents - targetCents) } ?: candidates.first()
+          val q = if (closest.realQty >= 1.0) 1.0 else closest.realQty
+          listOf(
+            PartialCutLine(
+              id = closest.id,
+              productCode = closest.code,
+              productName = closest.name,
+              quantity = q,
+              unitPriceCents = closest.unitPriceCents,
+            )
+          )
+        } else {
+          picked
+        }
+      }
+
+      val draftTotal = scaledLines.sumOf { it.lineTotalCents }
+      val realPaymentSum = (realCashCents + realTransferCents + realCardCents).coerceAtLeast(1L)
+      val scaledCash = (draftTotal.toDouble() * (realCashCents.toDouble() / realPaymentSum.toDouble())).roundToLong()
+      val scaledTransfer = (draftTotal.toDouble() * (realTransferCents.toDouble() / realPaymentSum.toDouble())).roundToLong()
+      val scaledCard = (draftTotal - scaledCash - scaledTransfer).coerceAtLeast(0L)
+
+      return PartialCutDraft(
+        percent = clampedPct,
+        realSalesTotalCents = realSalesTotalCents,
+        lines = scaledLines,
+        cashSalesCents = scaledCash,
+        transferSalesCents = scaledTransfer,
+        cardSalesCents = scaledCard,
+      )
+    }
+
+    fun partialSalesCutPreview(
+      draft: PartialCutDraft,
+      shift: WorkShiftEntity?,
+      config: BusinessConfigEntity,
+      paperWidthMm: Int = 58,
+      timestampMs: Long = System.currentTimeMillis(),
+    ): String {
+      val cols = columnsForWidth(paperWidthMm)
+      val sym = config.currencySymbol
+      val out = mutableListOf<String>()
+      out += wrapLine(config.businessName, cols)
+      out += "CORTE DE VENTAS (${Formatters.formatQuantity(draft.percent)}%)"
+      if (shift != null) {
+        out += wrapLine("Turno #${shift.id} • ${shift.username}", cols)
+      }
+      out += wrapLine("Fecha: ${Formatters.formatDateTime(timestampMs, config.dateFormatPattern)}", cols)
+      out += separator(cols)
+      if (draft.lines.isEmpty()) {
+        out += "Sin productos en este corte."
+      } else {
+        draft.lines.forEach { line ->
+          out += wrapLine("${line.productCode} ${line.productName}", cols)
+          out += formatRow(
+            "  ${Formatters.formatQuantity(line.quantity)} x ${Formatters.formatMoney(line.unitPriceCents, sym)}",
+            Formatters.formatMoney(line.lineTotalCents, sym),
+            cols,
+          )
+        }
+      }
+      out += separator(cols)
+      out += formatRow("TOTAL CORTE:", Formatters.formatMoney(draft.totalCents, sym), cols)
+      if (draft.cashSalesCents > 0L) {
+        out += formatRow("  Efectivo:", Formatters.formatMoney(draft.cashSalesCents, sym), cols)
+      }
+      if (draft.transferSalesCents > 0L) {
+        out += formatRow("  Transferencia:", Formatters.formatMoney(draft.transferSalesCents, sym), cols)
+      }
+      if (draft.cardSalesCents > 0L) {
+        out += formatRow("  Tarjeta:", Formatters.formatMoney(draft.cardSalesCents, sym), cols)
+      }
+      if (draft.notes.isNotBlank()) {
+        out += wrapLine("Notas: ${draft.notes}", cols)
+      }
+      out += separator(cols)
+      return out.joinToString("\n")
+    }
+
+    fun inventoryStockPreview(
+      products: List<ProductEntity>,
+      config: BusinessConfigEntity,
+      paperWidthMm: Int = 58,
+      timestampMs: Long = System.currentTimeMillis(),
+    ): String {
+      val cols = columnsForWidth(paperWidthMm)
+      val sym = config.currencySymbol
+      val useCost = config.inventoryValuationMethod == "COST_PRICE"
+      val valLabel = if (useCost) "Costo" else "P. venta"
+      val available = products
+        .filter { it.isActive && it.stock > 0.0 }
+        .sortedBy { it.name.lowercase() }
+
+      val totalUnits = available.sumOf { it.stock }
+      val totalValCents = available.sumOf { p ->
+        val unitVal = if (useCost) p.costPriceCents else p.salePriceCents
+        (p.stock * unitVal.toDouble()).roundToLong()
+      }
+
+      val out = mutableListOf<String>()
+      out += wrapLine(config.businessName, cols)
+      out += "INVENTARIO DISPONIBLE"
+      out += wrapLine("Fecha: ${Formatters.formatDateTime(timestampMs, config.dateFormatPattern)}", cols)
+      out += wrapLine("Criterio: $valLabel (stock > 0)", cols)
+      out += separator(cols)
+      if (available.isEmpty()) {
+        out += "Sin productos con stock > 0."
+      } else {
+        available.forEach { p ->
+          val unitVal = if (useCost) p.costPriceCents else p.salePriceCents
+          val lineVal = (p.stock * unitVal.toDouble()).roundToLong()
+          out += wrapLine("${p.code} ${p.name}", cols)
+          out += formatRow(
+            "  ${Formatters.formatQuantity(p.stock)} x ${Formatters.formatMoney(unitVal, sym)}",
+            Formatters.formatMoney(lineVal, sym),
+            cols,
+          )
+        }
+        out += separator(cols)
+        out += formatRow("Productos:", "${available.size}", cols)
+        out += formatRow("Unidades totales:", Formatters.formatQuantity(totalUnits), cols)
+        out += formatRow("TOTAL ($valLabel):", Formatters.formatMoney(totalValCents, sym), cols)
+      }
+      out += separator(cols)
+      return out.joinToString("\n")
     }
 
     fun shiftPreview(
@@ -99,6 +471,8 @@ class TicketPrinter(
       writeOffMovements: List<InventoryMovementEntity> = emptyList(),
       lowStockProducts: List<ProductEntity> = emptyList(),
       cashMovements: List<CashMovementEntity> = emptyList(),
+      valuationMethod: String = "SALE_PRICE",
+      products: List<ProductEntity> = emptyList(),
     ): String {
       val cols = columnsForWidth(paperWidthMm)
       val lines = mutableListOf<String>()
@@ -110,6 +484,11 @@ class TicketPrinter(
       lines += separator(cols)
 
       val json = runCatching { JSONObject(shift.summaryJson) }.getOrNull()
+      val effectiveValuation = json?.optString("valuationMethod")?.takeIf { it.isNotBlank() } ?: valuationMethod
+      val useSaleValuation = effectiveValuation != "COST_PRICE"
+      val valLabel = if (useSaleValuation) "P. venta" else "Costo"
+      val productMap = products.associateBy { it.id }
+
       val shiftSales = sales.filter { it.sale.shiftId == shift.id }
       val shiftPurchases = purchases.filter { it.purchase.shiftId == shift.id }
       val shiftExpenses = expenses.filter { it.shiftId == shift.id }
@@ -204,25 +583,31 @@ class TicketPrinter(
           )
       }
       if (writeOffDetailsJson != null && writeOffDetailsJson.length() > 0) {
-        lines += formatRow("Bajas / Mermas:", "-${Formatters.formatMoney(writeOffCents, symbol)}", cols)
+        lines += formatRow("Bajas ($valLabel):", "-${Formatters.formatMoney(writeOffCents, symbol)}", cols)
         for (i in 0 until writeOffDetailsJson.length()) {
           val o = writeOffDetailsJson.optJSONObject(i) ?: continue
           val name = o.optString("name", o.optString("code", ""))
           val qty = Formatters.formatQuantity(o.optDouble("qty", 0.0))
           val reason = o.optString("reason", "")
-          val cost = Formatters.formatMoney(o.optLong("costCents", 0L), symbol)
-          lines += formatRow("  -$qty $name", cost, cols)
+          val valued = o.optLong("valueCents", o.optLong("costCents", 0L))
+          lines += formatRow("  -$qty $name", Formatters.formatMoney(valued, symbol), cols)
           if (reason.isNotBlank()) lines += wrapLine("    Motivo: $reason", cols)
         }
       } else if (liveWriteOffs.isNotEmpty() || writeOffCents > 0L) {
-        val computedWriteOffCents = if (writeOffCents > 0L) writeOffCents else {
-          liveWriteOffs.sumOf { (-it.quantityDelta * it.unitCostCents.toDouble()).toLong() }
+        fun mvValuedCents(mv: InventoryMovementEntity): Long {
+          val unitVal = if (useSaleValuation) {
+            productMap[mv.productId]?.salePriceCents ?: mv.unitCostCents
+          } else {
+            mv.unitCostCents
+          }
+          return (-mv.quantityDelta * unitVal.toDouble()).roundToLong()
         }
-        lines += formatRow("Bajas / Mermas:", "-${Formatters.formatMoney(computedWriteOffCents, symbol)}", cols)
+        val computedWriteOffCents = if (writeOffCents > 0L) writeOffCents else liveWriteOffs.sumOf(::mvValuedCents)
+        lines += formatRow("Bajas ($valLabel):", "-${Formatters.formatMoney(computedWriteOffCents, symbol)}", cols)
         liveWriteOffs.forEach { mv ->
           val qty = Formatters.formatQuantity(-mv.quantityDelta)
-          val cost = Formatters.formatMoney((-mv.quantityDelta * mv.unitCostCents.toDouble()).toLong(), symbol)
-          lines += formatRow("  -$qty ${mv.productNameSnapshot}", cost, cols)
+          val valStr = Formatters.formatMoney(mvValuedCents(mv), symbol)
+          lines += formatRow("  -$qty ${mv.productNameSnapshot}", valStr, cols)
           if (mv.reason.isNotBlank()) lines += wrapLine("    Motivo: ${mv.reason}", cols)
         }
       } else {
@@ -230,7 +615,7 @@ class TicketPrinter(
       }
 
       if (stockDiffCents != 0L) {
-        lines += formatRow("Dif. conteo fisico:", Formatters.formatMoney(stockDiffCents, symbol, includeSign = true), cols)
+        lines += formatRow("Dif. conteo ($valLabel):", Formatters.formatMoney(stockDiffCents, symbol, includeSign = true), cols)
       }
 
       val lowStockJson: JSONArray? = json?.optJSONArray("lowStockProducts")
@@ -400,12 +785,12 @@ class TicketPrinter(
       withTimeout(5_000L) { socket.connect() }
       val out: OutputStream = socket.outputStream
       out.write(byteArrayOf(0x1B, 0x40)) // ESC @ init
+      out.write(escPosSelectCodePage(encoding)) // ESC t n - tabla de caracteres
       out.write(byteArrayOf(0x1B, 0x4D, 0x00)) // ESC M 0 - fuente A
       out.write(byteArrayOf(0x1D, 0x21, 0x00)) // GS ! 0 - tamaño normal
       out.write(byteArrayOf(0x1B, 0x61, 0x00)) // ESC a 0 - alinear izquierda
-      val cp437 = runCatching { Charset.forName("CP437") }.getOrDefault(Charsets.ISO_8859_1)
       lines.flatMap { wrapLine(it, columns) }.forEach { line ->
-        out.write(line.toByteArray(cp437))
+        out.write(encodeLineBytes(line, encoding))
         out.write(0x0A)
         out.flush()
         Thread.sleep(20L)
