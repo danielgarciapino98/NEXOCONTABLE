@@ -871,6 +871,11 @@ private fun SettingsTab(
             )
           }
           Text("Codificación (tildes y ñ):", style = MaterialTheme.typography.labelMedium)
+          Text(
+            text = "Pulsa 'Imprimir ticket de prueba': probará PC850, PC858, W1252, UTF-8 y ASCII en el mismo papel para elegir la que mejor imprima.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
           Row(
             modifier = Modifier
               .fillMaxWidth()
@@ -1114,13 +1119,22 @@ private fun SettingsTab(
   if (showTestPreview) {
     AlertDialog(
       onDismissRequest = { showTestPreview = false },
-      title = { Text("Vista previa del ticket ($printerPaperWidthMm mm)") },
+      title = { Text("Ticket de prueba ($printerPaperWidthMm mm)") },
       text = {
-        Text(
-          text = TicketPrinter.testPreview(config, printerPaperWidthMm),
-          style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+        Column(
           modifier = Modifier.verticalScroll(rememberScrollState()),
-        )
+          verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          Text(
+            text = "Se imprimirán líneas con PC850, PC858, W1252, UTF-8 y ASCII. Selecciona arriba la tabla donde 'áéíóú ñÑ' salgan nítidas.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          Text(
+            text = TicketPrinter.testPreview(config, printerPaperWidthMm),
+            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+          )
+        }
       },
       confirmButton = {
         TextButton(onClick = {

@@ -25,10 +25,13 @@ import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
 import androidx.compose.material.icons.automirrored.outlined.TrendingUp
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.Inventory2
+import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.PointOfSale
 import androidx.compose.material.icons.outlined.ShoppingBag
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -105,6 +108,7 @@ fun DashboardScreen(
   onCloseShiftRequested: () -> Unit,
   onSelectPeriod: (DashboardPeriod) -> Unit,
   onNavigateToLowStock: () -> Unit,
+  onNavigateToOutOfStock: () -> Unit = onNavigateToLowStock,
   onNavigateToReports: () -> Unit,
   onNavigateToLicense: () -> Unit,
   onLogout: () -> Unit,
@@ -115,6 +119,7 @@ fun DashboardScreen(
   val df = config.dateFormatPattern
   val activeUser = (state.authState as? AuthGateState.Authenticated)?.username ?: config.ownerName
   var showOpenShift by remember { mutableStateOf(false) }
+  var showAlertsDialog by remember { mutableStateOf(false) }
 
   val (fromMs, toMs) = remember(period) { Formatters.rangeForPeriod(period) }
 
@@ -140,12 +145,37 @@ fun DashboardScreen(
     state.purchases.filter { !it.purchase.isPaid }.sumOf { it.purchase.totalCents }
   }
 
-  val lowStockProducts = remember(state.products) {
-    state.products.filter { it.stock <= it.minStock }
+  val productSnapshot = remember(state.products) {
+    val outOfStock = mutableListOf<com.example.data.local.ProductEntity>()
+    val lowStockOnly = mutableListOf<com.example.data.local.ProductEntity>()
+    var costTotal = 0L
+    for (p in state.products) {
+      costTotal += (p.stock.coerceAtLeast(0.0) * p.costPriceCents.toDouble()).toLong()
+      if (p.stock <= 0.0) {
+        outOfStock += p
+      } else if (p.stock <= p.minStock) {
+        lowStockOnly += p
+      }
+    }
+    outOfStock.sortBy { it.name.lowercase() }
+    lowStockOnly.sortBy { it.name.lowercase() }
+    Triple(outOfStock.toList(), lowStockOnly.toList(), costTotal)
   }
-  val inventoryCostTotal = remember(state.products) {
-    state.products.sumOf { (it.stock.coerceAtLeast(0.0) * it.costPriceCents.toDouble()).toLong() }
+  val outOfStockProducts = productSnapshot.first
+  val lowStockOnlyProducts = productSnapshot.second
+  val inventoryCostTotal = productSnapshot.third
+  val licenseAlert: Pair<String, String>? = when (val lic = state.licenseStatus) {
+    is LicenseStatus.Expired -> "Licencia vencida" to "El sistema está en modo solo lectura. Activa una licencia para continuar operando."
+    is LicenseStatus.Trial -> if (lic.daysRemaining <= 5) {
+      "Evaluación por vencer" to "Quedan ${lic.daysRemaining} días de evaluación."
+    } else null
+    is LicenseStatus.Active -> if (lic.daysRemaining <= 7) {
+      "Licencia por vencer" to "Tu licencia vence en ${lic.daysRemaining} días. Renuévala a tiempo."
+    } else null
   }
+  val alertCount = (if (licenseAlert != null) 1 else 0) +
+    (if (outOfStockProducts.isNotEmpty()) 1 else 0) +
+    (if (lowStockOnlyProducts.isNotEmpty()) 1 else 0)
 
   val expensePalette = listOf(
     nexo.loss,
@@ -262,6 +292,33 @@ fun DashboardScreen(
                 text = "Licencia vencida",
                 color = nexo.loss,
                 containerColor = nexo.lossContainer,
+              )
+            }
+          }
+          IconButton(
+            onClick = { showAlertsDialog = true },
+            modifier = Modifier.testTag("dashboard_alerts_bell"),
+          ) {
+            BadgedBox(
+              badge = {
+                if (alertCount > 0) {
+                  Badge(
+                    containerColor = if (outOfStockProducts.isNotEmpty() || state.licenseStatus is LicenseStatus.Expired) {
+                      nexo.loss
+                    } else {
+                      nexo.warning
+                    },
+                    contentColor = Color.White,
+                  ) {
+                    Text(alertCount.toString())
+                  }
+                }
+              },
+            ) {
+              Icon(
+                imageVector = Icons.Outlined.Notifications,
+                contentDescription = "Alertas importantes",
+                tint = Color.White,
               )
             }
           }
@@ -430,12 +487,24 @@ fun DashboardScreen(
             modifier = Modifier.weight(1f).testTag("dashboard_cash_kpi"),
           )
           KpiCard(
-            title = "Productos (${state.products.size})",
+            title = "Productos (${state.products.size}/550)",
             value = Formatters.formatMoney(inventoryCostTotal, sym),
-            subtitle = "${lowStockProducts.size} con poco stock",
+            subtitle = when {
+              outOfStockProducts.isNotEmpty() && lowStockOnlyProducts.isNotEmpty() ->
+                "${outOfStockProducts.size} agotados • ${lowStockOnlyProducts.size} stock bajo"
+              outOfStockProducts.isNotEmpty() ->
+                "${outOfStockProducts.size} agotados (stock 0)"
+              else -> "${lowStockOnlyProducts.size} con poco stock"
+            },
             icon = Icons.Outlined.Inventory2,
-            accentColor = if (lowStockProducts.isNotEmpty()) nexo.warning else nexo.mediumBlue,
-            modifier = Modifier.weight(1f).clickable { onNavigateToLowStock() },
+            accentColor = when {
+              outOfStockProducts.isNotEmpty() -> nexo.loss
+              lowStockOnlyProducts.isNotEmpty() -> nexo.warning
+              else -> nexo.mediumBlue
+            },
+            modifier = Modifier.weight(1f).clickable {
+              if (outOfStockProducts.isNotEmpty()) onNavigateToOutOfStock() else onNavigateToLowStock()
+            },
           )
         }
         if (digitalAndBank != 0L || accountsPayableAll > 0L) {
@@ -505,8 +574,45 @@ fun DashboardScreen(
       }
     }
 
+    // Out-of-Stock Alert Banner
+    if (outOfStockProducts.isNotEmpty()) {
+      item {
+        Card(
+          onClick = onNavigateToOutOfStock,
+          shape = MaterialTheme.shapes.medium,
+          colors = CardDefaults.cardColors(containerColor = nexo.lossContainer),
+          border = BorderStroke(1.dp, nexo.loss.copy(alpha = 0.4f)),
+        ) {
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Icon(Icons.Outlined.WarningAmber, contentDescription = null, tint = nexo.loss)
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+              Text(
+                text = "${outOfStockProducts.size} productos agotados (stock 0)",
+                style = MaterialTheme.typography.titleSmall,
+                color = nexo.loss,
+              )
+              Text(
+                text = outOfStockProducts.take(3).joinToString(", ") { it.name } +
+                  if (outOfStockProducts.size > 3) " y ${outOfStockProducts.size - 3} más" else "",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+              )
+            }
+          }
+        }
+      }
+    }
+
     // Low Stock Alert Banner
-    if (lowStockProducts.isNotEmpty()) {
+    if (lowStockOnlyProducts.isNotEmpty()) {
       item {
         Card(
           onClick = onNavigateToLowStock,
@@ -524,12 +630,12 @@ fun DashboardScreen(
             Spacer(Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
               Text(
-                text = "${lowStockProducts.size} productos con poco inventario",
+                text = "${lowStockOnlyProducts.size} productos con poco inventario",
                 style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.onSurface,
               )
               Text(
-                text = lowStockProducts.take(3).joinToString(", ") { "${it.name} (${Formatters.formatQuantity(it.stock)})" },
+                text = lowStockOnlyProducts.take(3).joinToString(", ") { "${it.name} (${Formatters.formatQuantity(it.stock)})" },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 2,
@@ -672,6 +778,100 @@ fun DashboardScreen(
         }) { Text("Abrir turno") }
       },
       dismissButton = { TextButton(onClick = { showOpenShift = false }) { Text("Cancelar") } },
+    )
+  }
+
+  if (showAlertsDialog) {
+    AlertDialog(
+      onDismissRequest = { showAlertsDialog = false },
+      modifier = Modifier.testTag("dashboard_alerts_dialog"),
+      title = { Text("Alertas importantes") },
+      text = {
+        Column(
+          modifier = Modifier.verticalScroll(rememberScrollState()),
+          verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+          if (alertCount == 0) {
+            Text(
+              text = "Todo en orden. No hay alertas de licencia ni productos agotados o con stock bajo.",
+              style = MaterialTheme.typography.bodyMedium,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+          if (licenseAlert != null) {
+            Card(
+              onClick = {
+                showAlertsDialog = false
+                onNavigateToLicense()
+              },
+              colors = CardDefaults.cardColors(containerColor = nexo.lossContainer),
+              border = BorderStroke(1.dp, nexo.loss.copy(alpha = 0.4f)),
+              modifier = Modifier.fillMaxWidth().testTag("alert_item_license"),
+            ) {
+              Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(licenseAlert.first, style = MaterialTheme.typography.titleSmall, color = nexo.loss, fontWeight = FontWeight.Bold)
+                Text(licenseAlert.second, style = MaterialTheme.typography.bodySmall)
+                Text("Toca para gestionar licencia", style = MaterialTheme.typography.labelSmall, color = nexo.mediumBlue)
+              }
+            }
+          }
+          if (outOfStockProducts.isNotEmpty()) {
+            Card(
+              onClick = {
+                showAlertsDialog = false
+                onNavigateToOutOfStock()
+              },
+              colors = CardDefaults.cardColors(containerColor = nexo.lossContainer),
+              border = BorderStroke(1.dp, nexo.loss.copy(alpha = 0.4f)),
+              modifier = Modifier.fillMaxWidth().testTag("alert_item_out_of_stock"),
+            ) {
+              Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                  text = "${outOfStockProducts.size} productos agotados (stock 0)",
+                  style = MaterialTheme.typography.titleSmall,
+                  color = nexo.loss,
+                  fontWeight = FontWeight.Bold,
+                )
+                Text(
+                  text = outOfStockProducts.take(4).joinToString(", ") { it.name } +
+                    if (outOfStockProducts.size > 4) " y ${outOfStockProducts.size - 4} más" else "",
+                  style = MaterialTheme.typography.bodySmall,
+                )
+                Text("Toca para ver agotados en Inventario", style = MaterialTheme.typography.labelSmall, color = nexo.mediumBlue)
+              }
+            }
+          }
+          if (lowStockOnlyProducts.isNotEmpty()) {
+            Card(
+              onClick = {
+                showAlertsDialog = false
+                onNavigateToLowStock()
+              },
+              colors = CardDefaults.cardColors(containerColor = nexo.warningContainer),
+              border = BorderStroke(1.dp, nexo.warning.copy(alpha = 0.4f)),
+              modifier = Modifier.fillMaxWidth().testTag("alert_item_low_stock"),
+            ) {
+              Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                  text = "${lowStockOnlyProducts.size} productos con stock bajo",
+                  style = MaterialTheme.typography.titleSmall,
+                  color = MaterialTheme.colorScheme.onSurface,
+                  fontWeight = FontWeight.Bold,
+                )
+                Text(
+                  text = lowStockOnlyProducts.take(4).joinToString(", ") { "${it.name} (${Formatters.formatQuantity(it.stock)})" } +
+                    if (lowStockOnlyProducts.size > 4) " y ${lowStockOnlyProducts.size - 4} más" else "",
+                  style = MaterialTheme.typography.bodySmall,
+                )
+                Text("Toca para revisar en Inventario", style = MaterialTheme.typography.labelSmall, color = nexo.mediumBlue)
+              }
+            }
+          }
+        }
+      },
+      confirmButton = {
+        TextButton(onClick = { showAlertsDialog = false }) { Text("Cerrar") }
+      },
     )
   }
 

@@ -104,6 +104,7 @@ import com.example.data.local.ProductEntity
 import com.example.data.local.PurchaseEntity
 import com.example.data.local.PurchaseWithItems
 import com.example.data.local.WorkShiftEntity
+import com.example.data.repository.NexoRepository
 import com.example.ui.NexoAppState
 import com.example.ui.PurchaseCartEntry
 import com.example.ui.components.AdminAuthDialog
@@ -740,10 +741,9 @@ private fun NewPurchaseDialog(
 
   val filteredProducts = remember(sortedProducts, productSearch) {
     val q = productSearch.trim().lowercase()
-    val matches = if (q.isEmpty()) sortedProducts else sortedProducts.filter {
+    if (q.isEmpty()) sortedProducts else sortedProducts.filter {
       it.name.lowercase().contains(q) || it.code.lowercase().contains(q) || it.category.lowercase().contains(q)
     }
-    matches.take(50)
   }
 
   val totalCents = cart.sumOf { (it.unitCostCents.toDouble() * it.quantity).roundToLong() }
@@ -778,7 +778,7 @@ private fun NewPurchaseDialog(
                 fontWeight = FontWeight.Bold,
               )
               Text(
-                text = "${products.size} productos en catálogo",
+                text = "${products.size}/${NexoRepository.MAX_ACTIVE_PRODUCTS} productos en catálogo",
                 style = MaterialTheme.typography.labelSmall,
                 color = Color(0xFFCBD5E1),
               )
@@ -865,6 +865,13 @@ private fun NewPurchaseDialog(
                 Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
                 Text("Nuevo producto", maxLines = 1, softWrap = false, textAlign = TextAlign.Center)
+              }
+              if (products.size >= NexoRepository.MAX_ACTIVE_PRODUCTS) {
+                Text(
+                  text = "Límite de ${NexoRepository.MAX_ACTIVE_PRODUCTS} productos activos alcanzado. Archiva productos en Inventario o contacta soporte para versión Plus.",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = nexo.warning,
+                )
               }
 
               OutlinedTextField(
@@ -1483,6 +1490,7 @@ private fun NewPurchaseDialog(
       onSaveCroppedBitmap = onSaveCroppedBitmap,
       titleOverride = "Nuevo producto para entrada",
       confirmButtonLabel = "Crear y agregar",
+      activeProductsCount = products.size,
       onDismiss = {
         prefillCreateCode = null
         onClearScannedProductCode()

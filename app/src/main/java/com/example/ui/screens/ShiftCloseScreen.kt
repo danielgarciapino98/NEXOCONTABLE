@@ -20,6 +20,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -31,29 +33,28 @@ import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Print
 import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.Remove
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExposedDropdownMenuBox
-import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -204,7 +205,11 @@ fun ShiftCloseScreen(
                 purchases = state.purchases,
                 expenses = state.expenses,
                 writeOffMovements = state.movements,
-                lowStockProducts = sortedProducts.filter { it.isActive && it.stock <= it.minStock },
+                lowStockProducts = if (closed.closedAt == null) {
+                  sortedProducts.filter { it.isActive && it.stock <= it.minStock && it.id !in state.alertedLowStockIds }
+                } else {
+                  sortedProducts.filter { it.isActive && it.stock <= it.minStock }
+                },
                 cashMovements = state.cashMovements,
                 valuationMethod = state.config?.inventoryValuationMethod ?: "SALE_PRICE",
                 products = state.products,
@@ -458,22 +463,83 @@ fun ShiftCloseScreen(
     cashCents
   }
 
-  val stockDiffs = state.products.mapNotNull { p ->
-    val typed = physicalCounts[p.id] ?: return@mapNotNull null
-    val real = Formatters.parseQuantity(typed) ?: return@mapNotNull null
-    val delta = real - p.stock
-    if (abs(delta) < 0.0001) null else Triple(p, real, delta)
+  val stockDiffs by remember(productMap) {
+    derivedStateOf {
+      physicalCounts.entries.mapNotNull { (productId, typed) ->
+        val p = productMap[productId] ?: return@mapNotNull null
+        val real = Formatters.parseQuantity(typed) ?: return@mapNotNull null
+        val delta = real - p.stock
+        if (abs(delta) < 0.0001) null else Triple(p, real, delta)
+      }
+    }
   }
-  val missingUnits = stockDiffs.filter { it.third < 0.0 }.sumOf { -it.third }
-  val excessUnits = stockDiffs.filter { it.third > 0.0 }.sumOf { it.third }
-  val stockValueCents = stockDiffs.sumOf { (p, _, delta) ->
-    val unitVal = if (useSaleValuation) p.salePriceCents else p.costPriceCents
-    (delta * unitVal.toDouble()).roundToLong()
+  val missingUnits = remember(stockDiffs) { stockDiffs.filter { it.third < 0.0 }.sumOf { -it.third } }
+  val excessUnits = remember(stockDiffs) { stockDiffs.filter { it.third > 0.0 }.sumOf { it.third } }
+  val stockValueCents = remember(stockDiffs, useSaleValuation) {
+    stockDiffs.sumOf { (p, _, delta) ->
+      val unitVal = if (useSaleValuation) p.salePriceCents else p.costPriceCents
+      (delta * unitVal.toDouble()).roundToLong()
+    }
   }
 
   // Diferencia de efectivo pura (sin sumar transferencias ni mercancía).
   val cashDiff = counted - expectedCash
   val transferDiff = transferCents - expectedTransfers
+
+  val filteredProducts = remember(sortedProducts, productSearch, showAllProducts) {
+    val q = productSearch.trim().lowercase()
+    val matches = if (q.isEmpty()) {
+      sortedProducts
+    } else {
+      sortedProducts.filter { p -> p.code.lowercase().contains(q) || p.name.lowercase().contains(q) }
+    }
+    if (showAllProducts || q.isNotEmpty()) matches else matches.take(10)
+  }
+
+  fun submitCloseShift() {
+    val breakdown = JSONArray().apply {
+      denoms.forEach { d ->
+        val n = counts[d.id] ?: 0
+        if (n > 0) {
+          put(JSONObject().apply {
+            put("label", d.label)
+            put("valueCents", d.valueCents)
+            put("qty", n)
+          })
+        }
+      }
+    }.toString()
+    val adjustmentsToApply = if (applyInventoryAdjustments) {
+      stockDiffs.map { (p, realStock, _) -> ShiftStockAdjustment(productId = p.id, realStock = realStock) }
+    } else {
+      emptyList()
+    }
+    onCloseShift(
+      shift.id,
+      counted,
+      breakdown,
+      notes,
+      stockValueCents,
+      transferCents,
+      adjustmentsToApply,
+    ) {
+      closedShiftId = shift.id
+      showPreview = true
+    }
+  }
+
+  val discrepancyLines = remember(cashDiff, expectedTransfers, transferCents, transferDiff, missingUnits, excessUnits, sym) {
+    buildList {
+      if (cashDiff < 0L) add("• Efectivo: Faltante de ${Formatters.formatMoney(abs(cashDiff), sym)}")
+      if (cashDiff > 0L) add("• Efectivo: Sobrante de ${Formatters.formatMoney(cashDiff, sym)}")
+      if ((expectedTransfers > 0L || transferCents > 0L) && transferDiff != 0L) {
+        val lbl = if (transferDiff < 0L) "Faltante" else "Sobrante"
+        add("• Transferencias: $lbl de ${Formatters.formatMoney(abs(transferDiff), sym)}")
+      }
+      if (missingUnits > 0.0001) add("• Mercancía: Faltante de ${Formatters.formatQuantity(missingUnits)} unidades")
+      if (excessUnits > 0.0001) add("• Mercancía: Sobrante de ${Formatters.formatQuantity(excessUnits)} unidades")
+    }
+  }
 
   Scaffold(
     contentWindowInsets = WindowInsets(0),
@@ -488,438 +554,445 @@ fun ShiftCloseScreen(
         },
       )
     },
+    bottomBar = {
+      Surface(
+        tonalElevation = 6.dp,
+        shadowElevation = 6.dp,
+        color = MaterialTheme.colorScheme.surface,
+      ) {
+        Column(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+          verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Text(
+              text = "Dif. efectivo: ${if (cashDiff == 0L) "Cuadrado" else Formatters.formatMoney(cashDiff, sym, includeSign = true)}",
+              style = MaterialTheme.typography.labelMedium,
+              color = if (cashDiff < 0L) nexo.loss else nexo.profit,
+              fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+              text = if (stockDiffs.isEmpty()) "Conteo: sin cambios" else "${stockDiffs.size} dif. stock",
+              style = MaterialTheme.typography.labelMedium,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+          Button(
+            onClick = {
+              if (discrepancyLines.isNotEmpty()) {
+                showDiscrepancyConfirm = true
+              } else {
+                submitCloseShift()
+              }
+            },
+            enabled = !isBusy,
+            modifier = Modifier.fillMaxWidth().height(48.dp).testTag("shift_confirm_close_button"),
+          ) { Text("Confirmar cierre") }
+        }
+      }
+    },
   ) { padding ->
-    Column(
+    LazyColumn(
       modifier = Modifier
         .fillMaxSize()
         .padding(padding)
-        .padding(horizontal = 16.dp)
-        .verticalScroll(rememberScrollState()),
+        .testTag("shift_close_list"),
+      contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
       verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-      Spacer(Modifier.height(4.dp))
-      Card(
-        colors = CardDefaults.cardColors(containerColor = nexo.navy),
-        modifier = Modifier.fillMaxWidth(),
-      ) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-          Text("RESUMEN DEL TURNO", color = Color.White, fontWeight = FontWeight.Bold)
-          Text("Fondo inicial: ${Formatters.formatMoney(shift.openingCashCents, sym)}", color = Color.White, style = MaterialTheme.typography.bodySmall)
-          Text("Ventas efectivo: ${Formatters.formatMoney(salesCash, sym)}", color = Color.White, style = MaterialTheme.typography.bodySmall)
-          if (manualIn > 0L) {
-            Text("Entradas caja: ${Formatters.formatMoney(manualIn, sym)}", color = Color.White, style = MaterialTheme.typography.bodySmall)
-          }
-          Text("Gastos del turno: ${Formatters.formatMoney(shiftExpenses.sumOf { it.amountCents }, sym)} (efectivo ${Formatters.formatMoney(expensesCash, sym)})", color = Color.White, style = MaterialTheme.typography.bodySmall)
-          if (purchasePaymentsCash > 0L) {
-            Text("Compras en efectivo: ${Formatters.formatMoney(purchasePaymentsCash, sym)}", color = Color.White, style = MaterialTheme.typography.bodySmall)
-          }
-          if (returnsCash > 0L) {
-            Text("Devoluciones en efectivo: -${Formatters.formatMoney(returnsCash, sym)}", color = Color(0xFFFCA5A5), style = MaterialTheme.typography.bodySmall)
-          }
-          if (manualOut > 0L) {
-            Text("Salidas caja: ${Formatters.formatMoney(manualOut, sym)}", color = Color.White, style = MaterialTheme.typography.bodySmall)
-          }
-          Text("Efectivo esperado en caja: ${Formatters.formatMoney(expectedCash, sym)}", color = Color.White, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
-          Text(
-            text = "DIFERENCIA EFECTIVO: ${if (cashDiff == 0L) "Cuadrado" else if (cashDiff > 0L) "Sobrante ${Formatters.formatMoney(cashDiff, sym)}" else "Faltante ${Formatters.formatMoney(cashDiff, sym)}"}",
-            color = if (cashDiff < 0L) Color(0xFFFCA5A5) else nexo.profitContainer,
-            fontWeight = FontWeight.Bold,
-          )
-          HorizontalDivider(color = Color.White.copy(alpha = 0.18f), modifier = Modifier.padding(vertical = 4.dp))
-          Text("Ventas Transferencia / Transfermóvil: ${Formatters.formatMoney(salesTransfer, sym)}", color = Color(0xFFBFDBFE), style = MaterialTheme.typography.bodySmall)
-          if (returnsTransfer > 0L) {
-            Text("Devoluciones por transferencia: -${Formatters.formatMoney(returnsTransfer, sym)}", color = Color(0xFFFCA5A5), style = MaterialTheme.typography.bodySmall)
-          }
-          if (salesCard > 0L) {
-            Text("Ventas Tarjeta: ${Formatters.formatMoney(salesCard, sym)}", color = Color(0xFFBFDBFE), style = MaterialTheme.typography.bodySmall)
-          }
-          if (expectedTransfers > 0L || transferCents > 0L) {
+      item(key = "shift_summary_card") {
+        Card(
+          colors = CardDefaults.cardColors(containerColor = nexo.navy),
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("RESUMEN DEL TURNO", color = Color.White, fontWeight = FontWeight.Bold)
+            Text("Fondo inicial: ${Formatters.formatMoney(shift.openingCashCents, sym)}", color = Color.White, style = MaterialTheme.typography.bodySmall)
+            Text("Ventas efectivo: ${Formatters.formatMoney(salesCash, sym)}", color = Color.White, style = MaterialTheme.typography.bodySmall)
+            if (manualIn > 0L) {
+              Text("Entradas caja: ${Formatters.formatMoney(manualIn, sym)}", color = Color.White, style = MaterialTheme.typography.bodySmall)
+            }
+            Text("Gastos del turno: ${Formatters.formatMoney(shiftExpenses.sumOf { it.amountCents }, sym)} (efectivo ${Formatters.formatMoney(expensesCash, sym)})", color = Color.White, style = MaterialTheme.typography.bodySmall)
+            if (purchasePaymentsCash > 0L) {
+              Text("Compras en efectivo: ${Formatters.formatMoney(purchasePaymentsCash, sym)}", color = Color.White, style = MaterialTheme.typography.bodySmall)
+            }
+            if (returnsCash > 0L) {
+              Text("Devoluciones en efectivo: -${Formatters.formatMoney(returnsCash, sym)}", color = Color(0xFFFCA5A5), style = MaterialTheme.typography.bodySmall)
+            }
+            if (manualOut > 0L) {
+              Text("Salidas caja: ${Formatters.formatMoney(manualOut, sym)}", color = Color.White, style = MaterialTheme.typography.bodySmall)
+            }
+            Text("Efectivo esperado en caja: ${Formatters.formatMoney(expectedCash, sym)}", color = Color.White, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
             Text(
-              text = "DIF. TRANSFERENCIAS: ${if (transferDiff == 0L) "Cuadrado" else Formatters.formatMoney(transferDiff, sym, includeSign = true)}",
-              color = if (transferDiff < 0L) Color(0xFFFCA5A5) else Color(0xFFBFDBFE),
+              text = "DIFERENCIA EFECTIVO: ${if (cashDiff == 0L) "Cuadrado" else if (cashDiff > 0L) "Sobrante ${Formatters.formatMoney(cashDiff, sym)}" else "Faltante ${Formatters.formatMoney(cashDiff, sym)}"}",
+              color = if (cashDiff < 0L) Color(0xFFFCA5A5) else nexo.profitContainer,
+              fontWeight = FontWeight.Bold,
+            )
+            HorizontalDivider(color = Color.White.copy(alpha = 0.18f), modifier = Modifier.padding(vertical = 4.dp))
+            Text("Ventas Transferencia / Transfermóvil: ${Formatters.formatMoney(salesTransfer, sym)}", color = Color(0xFFBFDBFE), style = MaterialTheme.typography.bodySmall)
+            if (returnsTransfer > 0L) {
+              Text("Devoluciones por transferencia: -${Formatters.formatMoney(returnsTransfer, sym)}", color = Color(0xFFFCA5A5), style = MaterialTheme.typography.bodySmall)
+            }
+            if (salesCard > 0L) {
+              Text("Ventas Tarjeta: ${Formatters.formatMoney(salesCard, sym)}", color = Color(0xFFBFDBFE), style = MaterialTheme.typography.bodySmall)
+            }
+            if (expectedTransfers > 0L || transferCents > 0L) {
+              Text(
+                text = "DIF. TRANSFERENCIAS: ${if (transferDiff == 0L) "Cuadrado" else Formatters.formatMoney(transferDiff, sym, includeSign = true)}",
+                color = if (transferDiff < 0L) Color(0xFFFCA5A5) else Color(0xFFBFDBFE),
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+              )
+            }
+            Text("Entradas de mercancía: ${shiftPurchases.size} (${Formatters.formatMoney(shiftPurchases.sumOf { it.purchase.totalCents }, sym)})", color = Color.White, style = MaterialTheme.typography.bodySmall)
+            if (shiftWriteOffUnits > 0.0) {
+              Text(
+                text = "Bajas / mermas / consumos ($valuationLabel): -${Formatters.formatQuantity(shiftWriteOffUnits)} u. (-${Formatters.formatMoney(shiftWriteOffValuedCents, sym)})",
+                color = Color(0xFFFCA5A5),
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.SemiBold,
+              )
+            }
+            Text(
+              text = when {
+                missingUnits > 0.0 || excessUnits > 0.0 ->
+                  "MERCANCÍA ($valuationLabel): faltan ${Formatters.formatQuantity(missingUnits)} • sobran ${Formatters.formatQuantity(excessUnits)} • impacto ${Formatters.formatMoney(stockValueCents, sym, includeSign = true)}"
+                shiftWriteOffUnits > 0.0 ->
+                  "MERCANCÍA ($valuationLabel): ${Formatters.formatQuantity(shiftWriteOffUnits)} bajas/consumos (-${Formatters.formatMoney(shiftWriteOffValuedCents, sym)})"
+                else -> "MERCANCÍA: Cuadrada"
+              },
+              color = if (missingUnits > 0.0 || shiftWriteOffUnits > 0.0) Color(0xFFFCA5A5) else nexo.profitContainer,
+              fontWeight = FontWeight.Bold,
               style = MaterialTheme.typography.labelMedium,
-              fontWeight = FontWeight.SemiBold,
             )
           }
-          Text("Entradas de mercancía: ${shiftPurchases.size} (${Formatters.formatMoney(shiftPurchases.sumOf { it.purchase.totalCents }, sym)})", color = Color.White, style = MaterialTheme.typography.bodySmall)
-          if (shiftWriteOffUnits > 0.0) {
-            Text(
-              text = "Bajas / mermas / consumos ($valuationLabel): -${Formatters.formatQuantity(shiftWriteOffUnits)} u. (-${Formatters.formatMoney(shiftWriteOffValuedCents, sym)})",
-              color = Color(0xFFFCA5A5),
-              style = MaterialTheme.typography.bodySmall,
-              fontWeight = FontWeight.SemiBold,
-            )
-          }
-          Text(
-            text = when {
-              missingUnits > 0.0 || excessUnits > 0.0 ->
-                "MERCANCÍA ($valuationLabel): faltan ${Formatters.formatQuantity(missingUnits)} • sobran ${Formatters.formatQuantity(excessUnits)} • impacto ${Formatters.formatMoney(stockValueCents, sym, includeSign = true)}"
-              shiftWriteOffUnits > 0.0 ->
-                "MERCANCÍA ($valuationLabel): ${Formatters.formatQuantity(shiftWriteOffUnits)} bajas/consumos (-${Formatters.formatMoney(shiftWriteOffValuedCents, sym)})"
-              else -> "MERCANCÍA: Cuadrada"
-            },
-            color = if (missingUnits > 0.0 || shiftWriteOffUnits > 0.0) Color(0xFFFCA5A5) else nexo.profitContainer,
-            fontWeight = FontWeight.Bold,
-            style = MaterialTheme.typography.labelMedium,
-          )
         }
       }
 
       if (shiftExpenses.isNotEmpty() || shiftWriteOffMovements.isNotEmpty() || returnsCash > 0L || returnsTransfer > 0L) {
-        Card(
-          modifier = Modifier.fillMaxWidth().testTag("shift_expenses_writeoffs_detail_card"),
-          colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-          border = BorderStroke(1.dp, nexo.cardBorder),
-        ) {
-          Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("Detalle de gastos, devoluciones y bajas del turno", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-            if (shiftExpenses.isNotEmpty()) {
-              Text("Gastos (${shiftExpenses.size}):", style = MaterialTheme.typography.labelMedium, color = nexo.loss, fontWeight = FontWeight.SemiBold)
-              shiftExpenses.forEach { exp ->
-                Text(
-                  text = "• ${exp.concept} (${exp.category} • ${exp.paymentMethod}): -${Formatters.formatMoney(exp.amountCents, sym)}",
-                  style = MaterialTheme.typography.bodySmall,
-                )
-              }
-            }
-            if (returnsCash > 0L || returnsTransfer > 0L) {
-              Text(
-                text = "Devoluciones en turno: Efectivo -${Formatters.formatMoney(returnsCash, sym)} • Transf. -${Formatters.formatMoney(returnsTransfer, sym)}",
-                style = MaterialTheme.typography.bodySmall,
-                color = nexo.loss,
-              )
-            }
-            if (shiftWriteOffMovements.isNotEmpty()) {
-              Text("Bajas, mermas y consumos (${shiftWriteOffMovements.size} • $valuationLabel):", style = MaterialTheme.typography.labelMedium, color = nexo.loss, fontWeight = FontWeight.SemiBold)
-              val productNameMap = remember(sortedProducts) { sortedProducts.associate { it.id to it.name } }
-              shiftWriteOffMovements.forEach { mv ->
-                val pName = productNameMap[mv.productId] ?: "#${mv.productId}"
-                val unitVal = if (useSaleValuation) productMap[mv.productId]?.salePriceCents ?: mv.unitCostCents else mv.unitCostCents
-                val valuedImpact = (-mv.quantityDelta * unitVal.toDouble()).roundToLong()
-                Text(
-                  text = "• $pName: -${Formatters.formatQuantity(-mv.quantityDelta)} u. (${mv.reason}) • -${Formatters.formatMoney(valuedImpact, sym)}",
-                  style = MaterialTheme.typography.bodySmall,
-                )
-              }
-            }
-          }
-        }
-      }
-
-      Card(modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-          Text("Movimientos rápidos del turno", style = MaterialTheme.typography.titleMedium)
-          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(
-              onClick = { showExpenseDialog = true },
-              contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
-              modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("shift_expense_button"),
-            ) { Text("Registrar gasto", fontSize = 13.sp, textAlign = TextAlign.Center, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
-            OutlinedButton(
-              onClick = { showAdjustDialog = true },
-              contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
-              modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("shift_writeoff_dialog_button"),
-            ) { Text("Baja / ajuste", fontSize = 13.sp, textAlign = TextAlign.Center, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
-          }
-        }
-      }
-
-      Card(modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-          Text("Efectivo y transferencias", style = MaterialTheme.typography.titleMedium)
-          OutlinedTextField(
-            value = if (useBillCounter) Formatters.centsToInputString(counted) else cashInput,
-            onValueChange = { if (!useBillCounter) cashInput = it },
-            enabled = !useBillCounter,
-            label = { Text(if (useBillCounter) "Efectivo contado (desde billetes)" else "Efectivo contado en caja") },
-            prefix = { Text(sym) },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth().testTag("shift_cash_counted_input"),
-          )
-          OutlinedTextField(
-            value = transferInput,
-            onValueChange = { transferInput = it },
-            label = { Text("Transferencias recibidas (verificadas)") },
-            supportingText = { Text("Sistema: ${Formatters.formatMoney(expectedTransfers, sym)}") },
-            prefix = { Text(sym) },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth().testTag("shift_transfer_input"),
-          )
-          Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Usar contador de billetes", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-            Switch(checked = useBillCounter, onCheckedChange = { useBillCounter = it })
-          }
-          if (useBillCounter) {
-            denoms.forEach { d ->
-              val q = counts[d.id] ?: 0
-              Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-              ) {
-                Column(modifier = Modifier.weight(1f)) {
-                  Text(d.label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+        item(key = "shift_details_card") {
+          Card(
+            modifier = Modifier.fillMaxWidth().testTag("shift_expenses_writeoffs_detail_card"),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(1.dp, nexo.cardBorder),
+          ) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+              Text("Detalle de gastos, devoluciones y bajas del turno", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+              if (shiftExpenses.isNotEmpty()) {
+                Text("Gastos (${shiftExpenses.size}):", style = MaterialTheme.typography.labelMedium, color = nexo.loss, fontWeight = FontWeight.SemiBold)
+                shiftExpenses.forEach { exp ->
                   Text(
-                    text = Formatters.formatMoney(d.valueCents * q.toLong(), sym),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    text = "• ${exp.concept} (${exp.category} • ${exp.paymentMethod}): -${Formatters.formatMoney(exp.amountCents, sym)}",
+                    style = MaterialTheme.typography.bodySmall,
                   )
                 }
-                IconButton(
-                  onClick = { counts[d.id] = (q - 1).coerceAtLeast(0) },
-                  modifier = Modifier.size(40.dp),
-                ) { Icon(Icons.Outlined.Remove, contentDescription = "Restar") }
-                OutlinedTextField(
-                  value = if (q == 0) "" else q.toString(),
-                  onValueChange = { raw ->
-                    counts[d.id] = (raw.filter { it.isDigit() }.toIntOrNull() ?: 0).coerceIn(0, 99_999)
-                  },
-                  placeholder = { Text("0") },
-                  keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                  singleLine = true,
-                  modifier = Modifier.width(68.dp),
+              }
+              if (returnsCash > 0L || returnsTransfer > 0L) {
+                Text(
+                  text = "Devoluciones en turno: Efectivo -${Formatters.formatMoney(returnsCash, sym)} • Transf. -${Formatters.formatMoney(returnsTransfer, sym)}",
+                  style = MaterialTheme.typography.bodySmall,
+                  color = nexo.loss,
                 )
-                IconButton(
-                  onClick = { counts[d.id] = q + 1 },
-                  modifier = Modifier.size(40.dp),
-                ) { Icon(Icons.Outlined.Add, contentDescription = "Sumar") }
+              }
+              if (shiftWriteOffMovements.isNotEmpty()) {
+                Text("Bajas, mermas y consumos (${shiftWriteOffMovements.size} • $valuationLabel):", style = MaterialTheme.typography.labelMedium, color = nexo.loss, fontWeight = FontWeight.SemiBold)
+                val productNameMap = remember(sortedProducts) { sortedProducts.associate { it.id to it.name } }
+                shiftWriteOffMovements.forEach { mv ->
+                  val pName = productNameMap[mv.productId] ?: "#${mv.productId}"
+                  val unitVal = if (useSaleValuation) productMap[mv.productId]?.salePriceCents ?: mv.unitCostCents else mv.unitCostCents
+                  val valuedImpact = (-mv.quantityDelta * unitVal.toDouble()).roundToLong()
+                  Text(
+                    text = "• $pName: -${Formatters.formatQuantity(-mv.quantityDelta)} u. (${mv.reason}) • -${Formatters.formatMoney(valuedImpact, sym)}",
+                    style = MaterialTheme.typography.bodySmall,
+                  )
+                }
               }
             }
           }
         }
       }
 
-      Card(modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-          Text("Conteo físico de mercancía y bajas", style = MaterialTheme.typography.titleMedium)
-          OutlinedTextField(
-            value = productSearch,
-            onValueChange = { productSearch = it },
-            label = { Text("Buscar producto") },
-            placeholder = { Text("Pistola, cámara o código manual") },
-            trailingIcon = { ClearTextButton(value = productSearch, onClear = { productSearch = "" }) },
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-            keyboardActions = KeyboardActions(
-              onSearch = {
-                val query = productSearch.trim()
-                if (query.isNotEmpty()) {
-                  val exact = state.products.firstOrNull { it.code.equals(query, ignoreCase = true) }
-                  if (exact != null) onScanResult(exact.code)
-                }
-              }
-            ),
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
-          )
-          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(
-              onClick = { showCameraScanner = true },
-              contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
-              modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-            ) {
-              Icon(Icons.Outlined.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
-              Spacer(Modifier.width(6.dp))
-              Text("Escanear", fontSize = 13.sp, maxLines = 1, softWrap = false)
-            }
-            OutlinedButton(
-              onClick = { showAllProducts = !showAllProducts },
-              contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
-              modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-            ) {
-              Text(
-                text = if (showAllProducts) "Ver menos" else "Ver todos (${state.products.size})",
-                fontSize = 13.sp,
-                textAlign = TextAlign.Center,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis,
-              )
+      item(key = "shift_quick_actions") {
+        Card(modifier = Modifier.fillMaxWidth()) {
+          Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Movimientos rápidos del turno", style = MaterialTheme.typography.titleMedium)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+              OutlinedButton(
+                onClick = { showExpenseDialog = true },
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("shift_expense_button"),
+              ) { Text("Registrar gasto", fontSize = 13.sp, textAlign = TextAlign.Center, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
+              OutlinedButton(
+                onClick = { showAdjustDialog = true },
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("shift_writeoff_dialog_button"),
+              ) { Text("Baja / ajuste", fontSize = 13.sp, textAlign = TextAlign.Center, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
             }
           }
-          Text(
-            text = "Toca cualquier producto para registrar una baja, merma o consumo (dueño/trabajador), o escribe directo lo que hay en existencia. La pistola lectora también abre el conteo.",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-          )
-          Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(modifier = Modifier.weight(1f)) {
-              Text("Ajustar diferencias de conteo al cerrar", style = MaterialTheme.typography.bodyMedium)
-              Text(
-                text = if (stockDiffs.isEmpty()) "Sin diferencias pendientes." else "${stockDiffs.size} producto(s) se actualizarán en inventario.",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-              )
-            }
-            Switch(
-              checked = applyInventoryAdjustments,
-              onCheckedChange = { applyInventoryAdjustments = it },
-              modifier = Modifier.testTag("shift_apply_adjustments_switch"),
+        }
+      }
+
+      item(key = "shift_cash_transfers") {
+        Card(modifier = Modifier.fillMaxWidth()) {
+          Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Efectivo y transferencias", style = MaterialTheme.typography.titleMedium)
+            OutlinedTextField(
+              value = if (useBillCounter) Formatters.centsToInputString(counted) else cashInput,
+              onValueChange = { if (!useBillCounter) cashInput = it },
+              enabled = !useBillCounter,
+              label = { Text(if (useBillCounter) "Efectivo contado (desde billetes)" else "Efectivo contado en caja") },
+              prefix = { Text(sym) },
+              keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+              singleLine = true,
+              modifier = Modifier.fillMaxWidth().testTag("shift_cash_counted_input"),
             )
-          }
-
-          val q = productSearch.trim().lowercase()
-          val filteredProducts = sortedProducts.filter { p ->
-            q.isEmpty() || p.code.lowercase().contains(q) || p.name.lowercase().contains(q)
-          }.take(if (showAllProducts) 500 else 10)
-
-          filteredProducts.forEach { p ->
-            val finalText = physicalCounts[p.id] ?: Formatters.formatQuantity(p.stock)
-            val real = Formatters.parseQuantity(finalText) ?: p.stock
-            val d = real - p.stock
-
-            Card(
-              shape = MaterialTheme.shapes.small,
-              colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)),
-              border = BorderStroke(1.dp, nexo.cardBorder),
-              modifier = Modifier
-                .fillMaxWidth()
-                .clickable {
-                  selectedCardInitialMode = 1
-                  selectedCardProduct = p
-                }
-                .testTag("shift_product_card_${p.id}"),
-            ) {
-              Column(
-                modifier = Modifier.fillMaxWidth().padding(10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-              ) {
+            OutlinedTextField(
+              value = transferInput,
+              onValueChange = { transferInput = it },
+              label = { Text("Transferencias recibidas (verificadas)") },
+              supportingText = { Text("Sistema: ${Formatters.formatMoney(expectedTransfers, sym)}") },
+              prefix = { Text(sym) },
+              keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+              singleLine = true,
+              modifier = Modifier.fillMaxWidth().testTag("shift_transfer_input"),
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+              Text("Usar contador de billetes", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+              Switch(checked = useBillCounter, onCheckedChange = { useBillCounter = it })
+            }
+            if (useBillCounter) {
+              denoms.forEach { d ->
+                val q = counts[d.id] ?: 0
                 Row(
                   modifier = Modifier.fillMaxWidth(),
-                  horizontalArrangement = Arrangement.SpaceBetween,
                   verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                   Column(modifier = Modifier.weight(1f)) {
+                    Text(d.label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
                     Text(
-                      text = "${p.name} • ${p.code}",
-                      style = MaterialTheme.typography.titleSmall,
-                      fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                      text = "Sistema: ${Formatters.formatQuantity(p.stock)} • Dif: ${Formatters.formatQuantity(d)}",
+                      text = Formatters.formatMoney(d.valueCents * q.toLong(), sym),
                       style = MaterialTheme.typography.labelSmall,
-                      color = if (d < -0.0001) nexo.loss else if (d > 0.0001) nexo.mediumBlue else MaterialTheme.colorScheme.onSurfaceVariant,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                   }
-                  TextButton(
-                    onClick = {
-                      selectedCardInitialMode = 1
-                      selectedCardProduct = p
+                  IconButton(
+                    onClick = { counts[d.id] = (q - 1).coerceAtLeast(0) },
+                    modifier = Modifier.size(40.dp),
+                  ) { Icon(Icons.Outlined.Remove, contentDescription = "Restar") }
+                  OutlinedTextField(
+                    value = if (q == 0) "" else q.toString(),
+                    onValueChange = { raw ->
+                      counts[d.id] = (raw.filter { it.isDigit() }.toIntOrNull() ?: 0).coerceIn(0, 99_999)
                     },
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                  ) {
-                    Text("Baja / consumo", fontSize = 12.sp)
-                  }
+                    placeholder = { Text("0") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                    modifier = Modifier.width(68.dp),
+                  )
+                  IconButton(
+                    onClick = { counts[d.id] = q + 1 },
+                    modifier = Modifier.size(40.dp),
+                  ) { Icon(Icons.Outlined.Add, contentDescription = "Sumar") }
                 }
-                OutlinedTextField(
-                  value = finalText,
-                  onValueChange = { raw ->
-                    physicalCounts[p.id] = raw
-                  },
-                  label = { Text("En existencia (conteo físico)") },
-                  keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                  singleLine = true,
-                  modifier = Modifier.fillMaxWidth().testTag("shift_final_stock_${p.id}"),
-                )
               }
             }
           }
         }
       }
 
-      OutlinedTextField(
-        value = notes,
-        onValueChange = { notes = it },
-        label = { Text("Observaciones del cierre (opcional)") },
-        singleLine = true,
-        modifier = Modifier.fillMaxWidth(),
-      )
-
-      fun submitCloseShift() {
-        val breakdown = JSONArray().apply {
-          denoms.forEach { d ->
-            val n = counts[d.id] ?: 0
-            if (n > 0) {
-              put(JSONObject().apply {
-                put("label", d.label)
-                put("valueCents", d.valueCents)
-                put("qty", n)
-              })
+      item(key = "shift_inventory_controls") {
+        Card(modifier = Modifier.fillMaxWidth()) {
+          Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("Conteo físico de mercancía y bajas", style = MaterialTheme.typography.titleMedium)
+            OutlinedTextField(
+              value = productSearch,
+              onValueChange = { productSearch = it },
+              label = { Text("Buscar producto") },
+              placeholder = { Text("Pistola, cámara o código manual") },
+              trailingIcon = { ClearTextButton(value = productSearch, onClear = { productSearch = "" }) },
+              keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+              keyboardActions = KeyboardActions(
+                onSearch = {
+                  val query = productSearch.trim()
+                  if (query.isNotEmpty()) {
+                    val exact = sortedProducts.firstOrNull { it.code.equals(query, ignoreCase = true) }
+                    if (exact != null) onScanResult(exact.code)
+                  }
+                }
+              ),
+              singleLine = true,
+              modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+              OutlinedButton(
+                onClick = { showCameraScanner = true },
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+              ) {
+                Icon(Icons.Outlined.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Escanear", fontSize = 13.sp, maxLines = 1, softWrap = false)
+              }
+              OutlinedButton(
+                onClick = { showAllProducts = !showAllProducts },
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("shift_toggle_all_products_button"),
+              ) {
+                Text(
+                  text = if (showAllProducts) "Ver menos (10)" else "Ver todos (${sortedProducts.size})",
+                  fontSize = 13.sp,
+                  textAlign = TextAlign.Center,
+                  maxLines = 1,
+                  softWrap = false,
+                  overflow = TextOverflow.Ellipsis,
+                )
+              }
+            }
+            Text(
+              text = "Toca cualquier producto para registrar una baja, merma o consumo (dueño/trabajador), o escribe directo lo que hay en existencia. La pistola lectora también abre el conteo.",
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+              Column(modifier = Modifier.weight(1f)) {
+                Text("Ajustar diferencias de conteo al cerrar", style = MaterialTheme.typography.bodyMedium)
+                Text(
+                  text = if (stockDiffs.isEmpty()) "Sin diferencias pendientes." else "${stockDiffs.size} producto(s) se actualizarán en inventario.",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+              Switch(
+                checked = applyInventoryAdjustments,
+                onCheckedChange = { applyInventoryAdjustments = it },
+                modifier = Modifier.testTag("shift_apply_adjustments_switch"),
+              )
             }
           }
-        }.toString()
-        val adjustmentsToApply = if (applyInventoryAdjustments) {
-          stockDiffs.map { (p, realStock, _) -> ShiftStockAdjustment(productId = p.id, realStock = realStock) }
-        } else {
-          emptyList()
         }
-        onCloseShift(
-          shift.id,
-          counted,
-          breakdown,
-          notes,
-          stockValueCents,
-          transferCents,
-          adjustmentsToApply,
+      }
+
+      items(filteredProducts, key = { "shift_p_${it.id}" }) { p ->
+        val finalText = physicalCounts[p.id] ?: Formatters.formatQuantity(p.stock)
+        val real = Formatters.parseQuantity(finalText) ?: p.stock
+        val d = real - p.stock
+
+        Card(
+          shape = MaterialTheme.shapes.small,
+          colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+          border = BorderStroke(1.dp, nexo.cardBorder),
+          modifier = Modifier
+            .fillMaxWidth()
+            .clickable {
+              selectedCardInitialMode = 1
+              selectedCardProduct = p
+            }
+            .testTag("shift_product_card_${p.id}"),
         ) {
-          closedShiftId = shift.id
-          showPreview = true
-        }
-      }
-
-      val discrepancyLines = buildList {
-        if (cashDiff < 0L) add("• Efectivo: Faltante de ${Formatters.formatMoney(abs(cashDiff), sym)}")
-        if (cashDiff > 0L) add("• Efectivo: Sobrante de ${Formatters.formatMoney(cashDiff, sym)}")
-        if ((expectedTransfers > 0L || transferCents > 0L) && transferDiff != 0L) {
-          val lbl = if (transferDiff < 0L) "Faltante" else "Sobrante"
-          add("• Transferencias: $lbl de ${Formatters.formatMoney(abs(transferDiff), sym)}")
-        }
-        if (missingUnits > 0.0001) add("• Mercancía: Faltante de ${Formatters.formatQuantity(missingUnits)} unidades")
-        if (excessUnits > 0.0001) add("• Mercancía: Sobrante de ${Formatters.formatQuantity(excessUnits)} unidades")
-      }
-
-      Button(
-        onClick = {
-          if (discrepancyLines.isNotEmpty()) {
-            showDiscrepancyConfirm = true
-          } else {
-            submitCloseShift()
-          }
-        },
-        enabled = !isBusy,
-        modifier = Modifier.fillMaxWidth().height(52.dp).testTag("shift_confirm_close_button"),
-      ) { Text("Confirmar cierre") }
-
-      if (showDiscrepancyConfirm) {
-        AlertDialog(
-          onDismissRequest = { showDiscrepancyConfirm = false },
-          title = { Text("¿Estás seguro que deseas cerrar?") },
-          text = {
-            Text(
-              "Hay un faltante o un sobrante en el cuadre:\n\n" +
-                discrepancyLines.joinToString("\n") +
-                "\n\n¿Deseas confirmar el cierre de turno de todas formas?"
-            )
-          },
-          confirmButton = {
-            Button(
-              onClick = {
-                showDiscrepancyConfirm = false
-                submitCloseShift()
+          Column(
+            modifier = Modifier.fillMaxWidth().padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Column(modifier = Modifier.weight(1f)) {
+                Text(
+                  text = "${p.name} • ${p.code}",
+                  style = MaterialTheme.typography.titleSmall,
+                  fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                  text = "Sistema: ${Formatters.formatQuantity(p.stock)} • Dif: ${Formatters.formatQuantity(d)}",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = if (d < -0.0001) nexo.loss else if (d > 0.0001) nexo.mediumBlue else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+              TextButton(
+                onClick = {
+                  selectedCardInitialMode = 1
+                  selectedCardProduct = p
+                },
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+              ) {
+                Text("Baja / consumo", fontSize = 12.sp)
+              }
+            }
+            OutlinedTextField(
+              value = finalText,
+              onValueChange = { raw ->
+                physicalCounts[p.id] = raw
               },
-              enabled = !isBusy,
-              modifier = Modifier.testTag("shift_discrepancy_confirm_button"),
-            ) { Text("Sí, cerrar turno") }
-          },
-          dismissButton = {
-            TextButton(onClick = { showDiscrepancyConfirm = false }) { Text("Revisar") }
-          },
+              label = { Text("En existencia (conteo físico)") },
+              keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+              singleLine = true,
+              modifier = Modifier.fillMaxWidth().testTag("shift_final_stock_${p.id}"),
+            )
+          }
+        }
+      }
+
+      if (!showAllProducts && productSearch.isBlank() && sortedProducts.size > filteredProducts.size) {
+        item(key = "shift_show_all_hint") {
+          OutlinedButton(
+            onClick = { showAllProducts = true },
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+          ) {
+            Text("Mostrar todos los productos (${sortedProducts.size})")
+          }
+        }
+      }
+
+      item(key = "shift_notes_field") {
+        OutlinedTextField(
+          value = notes,
+          onValueChange = { notes = it },
+          label = { Text("Observaciones del cierre (opcional)") },
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth(),
         )
       }
 
-      Spacer(Modifier.height(16.dp))
+      item(key = "shift_bottom_spacer") {
+        Spacer(Modifier.height(8.dp))
+      }
     }
+  }
+
+  if (showDiscrepancyConfirm) {
+    AlertDialog(
+      onDismissRequest = { showDiscrepancyConfirm = false },
+      title = { Text("¿Estás seguro que deseas cerrar?") },
+      text = {
+        Text(
+          "Hay un faltante o un sobrante en el cuadre:\n\n" +
+            discrepancyLines.joinToString("\n") +
+            "\n\n¿Deseas confirmar el cierre de turno de todas formas?"
+        )
+      },
+      confirmButton = {
+        Button(
+          onClick = {
+            showDiscrepancyConfirm = false
+            submitCloseShift()
+          },
+          enabled = !isBusy,
+          modifier = Modifier.testTag("shift_discrepancy_confirm_button"),
+        ) { Text("Sí, cerrar turno") }
+      },
+      dismissButton = {
+        TextButton(onClick = { showDiscrepancyConfirm = false }) { Text("Revisar") }
+      },
+    )
   }
 
   if (showCameraScanner) {
@@ -1154,11 +1227,18 @@ fun ShiftCloseScreen(
 
   if (showAdjustDialog) {
     var selectedProduct by remember { mutableStateOf(sortedProducts.firstOrNull { it.stock > 0.0 } ?: sortedProducts.firstOrNull()) }
-    var productExpanded by remember { mutableStateOf(false) }
+    var productPickerOpen by remember { mutableStateOf(false) }
+    var pickerSearch by remember { mutableStateOf("") }
     var qtyInput by remember { mutableStateOf("") }
     var reason by remember { mutableStateOf(WRITE_OFF_REASONS.first().code) }
     var note by remember { mutableStateOf("") }
     var writeOffError by remember { mutableStateOf<String?>(null) }
+    val pickerMatches = remember(sortedProducts, pickerSearch) {
+      val q = pickerSearch.trim().lowercase()
+      if (q.isEmpty()) sortedProducts else sortedProducts.filter {
+        it.name.lowercase().contains(q) || it.code.lowercase().contains(q)
+      }
+    }
 
     AlertDialog(
       onDismissRequest = { showAdjustDialog = false },
@@ -1168,34 +1248,60 @@ fun ShiftCloseScreen(
           modifier = Modifier.verticalScroll(rememberScrollState()),
           verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-          ExposedDropdownMenuBox(
-            expanded = productExpanded,
-            onExpandedChange = { productExpanded = !productExpanded },
-          ) {
+          OutlinedTextField(
+            value = selectedProduct?.let { "${it.name} • ${it.code} (Stock: ${Formatters.formatQuantity(it.stock)})" } ?: "Seleccionar producto",
+            onValueChange = {},
+            readOnly = true,
+            label = { Text("Producto") },
+            trailingIcon = {
+              TextButton(onClick = { productPickerOpen = !productPickerOpen }) {
+                Text(if (productPickerOpen) "Listo" else "Cambiar")
+              }
+            },
+            modifier = Modifier
+              .fillMaxWidth()
+              .clickable { productPickerOpen = !productPickerOpen }
+              .testTag("shift_writeoff_product_dropdown"),
+          )
+
+          if (productPickerOpen) {
             OutlinedTextField(
-              value = selectedProduct?.let { "${it.name} • ${it.code} (Stock: ${Formatters.formatQuantity(it.stock)})" } ?: "Seleccionar producto",
-              onValueChange = {},
-              readOnly = true,
-              label = { Text("Producto") },
-              trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = productExpanded) },
-              modifier = Modifier
-                .menuAnchor(MenuAnchorType.PrimaryNotEditable)
-                .fillMaxWidth()
-                .testTag("shift_writeoff_product_dropdown"),
+              value = pickerSearch,
+              onValueChange = { pickerSearch = it },
+              placeholder = { Text("Filtrar producto por nombre o código...") },
+              leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
+              trailingIcon = { ClearTextButton(value = pickerSearch, onClear = { pickerSearch = "" }) },
+              singleLine = true,
+              modifier = Modifier.fillMaxWidth(),
             )
-            ExposedDropdownMenu(
-              expanded = productExpanded,
-              onDismissRequest = { productExpanded = false },
+            LazyColumn(
+              modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 180.dp),
+              verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-              sortedProducts.forEach { prod ->
-                DropdownMenuItem(
-                  text = { Text("${prod.name} • ${prod.code} (${Formatters.formatQuantity(prod.stock)})") },
+              items(pickerMatches, key = { "pick_wo_${it.id}" }) { prod ->
+                Card(
                   onClick = {
                     selectedProduct = prod
-                    productExpanded = false
+                    productPickerOpen = false
+                    pickerSearch = ""
                     writeOffError = null
                   },
-                )
+                  colors = CardDefaults.cardColors(
+                    containerColor = if (selectedProduct?.id == prod.id) {
+                      MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
+                    } else {
+                      MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)
+                    },
+                  ),
+                ) {
+                  Text(
+                    text = "${prod.name} • ${prod.code} (${Formatters.formatQuantity(prod.stock)})",
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+                  )
+                }
               }
             }
           }

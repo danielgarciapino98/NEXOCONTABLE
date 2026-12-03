@@ -16,7 +16,9 @@ private val Context.nexoDataStore by preferencesDataStore(name = "nexo_session_p
 
 enum class PrinterTextEncoding(val key: String, val label: String, val escTCode: Int) {
   PC858("PC858", "PC858 (Rec.)", 19),
+  PC850("PC850", "PC850 (Esp.)", 2),
   WPC1252("WPC1252", "Windows-1252", 16),
+  UTF8("UTF8", "UTF-8", -1),
   ASCII("ASCII", "ASCII sin tildes", 0);
 
   companion object {
@@ -34,6 +36,31 @@ class SessionPreferences(private val context: Context) {
   private val keyPrinterPaperWidthMm = intPreferencesKey("printer_paper_width_mm")
   private val keyPrinterEncoding = stringPreferencesKey("printer_text_encoding")
   private val keySavedCategories = stringSetPreferencesKey("saved_product_categories")
+  private val keyAlertedLowStockIds = stringSetPreferencesKey("alerted_low_stock_product_ids")
+
+  val alertedLowStockProductIds: Flow<Set<Long>> = context.nexoDataStore.data.map { prefs ->
+    prefs[keyAlertedLowStockIds].orEmpty().mapNotNull { it.toLongOrNull() }.toSet()
+  }
+
+  suspend fun getAlertedLowStockProductIds(): Set<Long> = alertedLowStockProductIds.first()
+
+  suspend fun setAlertedLowStockProductIds(ids: Set<Long>) {
+    context.nexoDataStore.edit { prefs ->
+      prefs[keyAlertedLowStockIds] = ids.map { it.toString() }.toSet()
+    }
+  }
+
+  suspend fun clearAlertedLowStockProductIds(ids: Collection<Long>) {
+    if (ids.isEmpty()) return
+    val toRemove = ids.map { it.toString() }.toSet()
+    context.nexoDataStore.edit { prefs ->
+      val current = prefs[keyAlertedLowStockIds].orEmpty()
+      val next = current - toRemove
+      if (next != current) {
+        prefs[keyAlertedLowStockIds] = next
+      }
+    }
+  }
 
   val savedCategories: Flow<List<String>> = context.nexoDataStore.data.map { prefs ->
     val raw = prefs[keySavedCategories].orEmpty()

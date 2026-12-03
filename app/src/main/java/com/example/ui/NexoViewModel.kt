@@ -89,6 +89,8 @@ data class NexoAppState(
   val cashAudits: List<CashAuditEntity> = emptyList(),
   val inventoryAudits: List<InventoryAuditWithItems> = emptyList(),
   val savedCategories: List<String> = listOf("General"),
+  val archivedProducts: List<ProductEntity> = emptyList(),
+  val alertedLowStockIds: Set<Long> = emptySet(),
 ) {
   val hasMovements: Boolean
     get() = sales.isNotEmpty() || purchases.isNotEmpty() || expenses.isNotEmpty() ||
@@ -167,6 +169,15 @@ class NexoViewModel(
     }
   }
 
+  private val runtimeMetaFlow = combine(
+    licenseStateFlow,
+    clockFlow,
+    repository.archivedProductsFlow,
+    repository.alertedLowStockIdsFlow,
+  ) { _, nowMs, archived, alertedIds ->
+    Triple(nowMs, archived, alertedIds)
+  }
+
   val ticketPrinterMac: StateFlow<String?> = repository.ticketPrinterMacFlow.stateIn(
     scope = viewModelScope,
     started = SharingStarted.WhileSubscribed(5000),
@@ -204,9 +215,8 @@ class NexoViewModel(
     baseDataFlow,
     financeDataFlow,
     auditDataFlow,
-    licenseStateFlow,
-    clockFlow,
-  ) { base, fin, aud, _, nowMs ->
+    runtimeMetaFlow,
+  ) { base, fin, aud, runtimeMeta ->
     val config = base.first
     val loggedUser = base.second
     val authState = when {
@@ -216,7 +226,7 @@ class NexoViewModel(
     }
     val licenseStatus = repository.evaluateLicense(
       config = config,
-      nowMs = nowMs,
+      nowMs = runtimeMeta.first,
       maxObservedPrefMs = fin.fifth,
     )
     val cashSummary = repository.computeCashSummary(fin.fourth)
@@ -237,6 +247,8 @@ class NexoViewModel(
       cashAudits = aud.third,
       inventoryAudits = aud.fourth,
       savedCategories = aud.fifth,
+      archivedProducts = runtimeMeta.second,
+      alertedLowStockIds = runtimeMeta.third,
     )
   }.stateIn(
     scope = viewModelScope,
@@ -681,6 +693,23 @@ class NexoViewModel(
     }
   }
 
+  fun setProductActive(productId: Long, active: Boolean, onDone: () -> Unit = {}) {
+    if (_isBusy.value) return
+    viewModelScope.launch {
+      _isBusy.value = true
+      try {
+        repository.setProductActive(productId, active)
+          .onSuccess {
+            notify(if (active) "Producto reactivado en catálogo activo" else "Producto archivado (cupo liberado)")
+            onDone()
+          }
+          .onFailure { notify(it.message ?: "No se pudo actualizar el estado del producto") }
+      } finally {
+        _isBusy.value = false
+      }
+    }
+  }
+
   fun adjustStock(
     productId: Long,
     newStock: Double,
@@ -861,6 +890,10 @@ class NexoViewModel(
   ) {
     if (_isBusy.value) return
     val lines = _saleCart.value.map { SaleCartLine(it.product.id, it.quantity) }
+    val depletedNames = _saleCart.value
+      .filter { (it.product.stock - it.quantity) <= 0.0001 }
+      .map { it.product.name }
+      .distinct()
     val user = (appState.value.authState as? AuthGateState.Authenticated)?.username ?: "admin"
     viewModelScope.launch {
       _isBusy.value = true
@@ -881,7 +914,13 @@ class NexoViewModel(
             closeSaleCart(0)
           }
           _lastCompletedSale.value = sale
-          notify("Venta ${sale.sale.receiptNumber} confirmada")
+          val depletedNotice = if (depletedNames.isNotEmpty()) {
+            " • Agotado: ${depletedNames.take(3).joinToString(", ")}" +
+              if (depletedNames.size > 3) " (+${depletedNames.size - 3})" else ""
+          } else {
+            ""
+          }
+          notify("Venta ${sale.sale.receiptNumber} confirmada$depletedNotice")
           onDone()
         }.onFailure {
           notify(it.message ?: "Error al confirmar la venta")
@@ -1371,7 +1410,11 @@ class NexoViewModel(
       purchases = st.purchases,
       expenses = st.expenses,
       writeOffMovements = st.movements,
-      lowStockProducts = st.products.filter { it.isActive && it.stock <= it.minStock },
+      lowStockProducts = if (shift.closedAt == null) {
+        st.products.filter { it.isActive && it.stock <= it.minStock && it.id !in st.alertedLowStockIds }
+      } else {
+        st.products.filter { it.isActive && it.stock <= it.minStock }
+      },
       cashMovements = st.cashMovements,
       valuationMethod = cfg?.inventoryValuationMethod ?: "SALE_PRICE",
       products = st.products,

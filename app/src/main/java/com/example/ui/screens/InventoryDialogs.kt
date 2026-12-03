@@ -28,6 +28,7 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.QrCodeScanner
+import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -66,6 +67,7 @@ import com.example.core.Formatters
 import com.example.core.ProductMetadataCodec
 import com.example.data.local.MovementType
 import com.example.data.local.ProductEntity
+import com.example.data.repository.NexoRepository
 import com.example.ui.components.AdminAuthDialog
 import com.example.ui.components.BarcodeScannerDialog
 import com.example.ui.components.ClearTextButton
@@ -108,9 +110,12 @@ fun ProductFormDialog(
   onSaveCroppedBitmap: ((Bitmap, (String) -> Unit) -> Unit)? = null,
   titleOverride: String? = null,
   confirmButtonLabel: String = "Guardar",
+  activeProductsCount: Int = existingProducts.count { it.isActive },
 ) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
+  val nexo = LocalNexoColors.current
+  val isAtProductLimit = existing == null && activeProductsCount >= NexoRepository.MAX_ACTIVE_PRODUCTS
   val formKey = existing?.id ?: -1L
 
   val (initialUnit, initialNotes) = remember(formKey, existing?.description) {
@@ -245,6 +250,26 @@ fun ProductFormDialog(
         modifier = Modifier.verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(8.dp),
       ) {
+        if (isAtProductLimit) {
+          Card(
+            colors = CardDefaults.cardColors(containerColor = nexo.warningContainer),
+            border = BorderStroke(1.dp, nexo.warning.copy(alpha = 0.5f)),
+            modifier = Modifier.fillMaxWidth().testTag("product_limit_warning_banner"),
+          ) {
+            Row(
+              modifier = Modifier.padding(10.dp),
+              verticalAlignment = Alignment.Top,
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              Icon(Icons.Outlined.WarningAmber, contentDescription = null, tint = nexo.warning, modifier = Modifier.size(18.dp))
+              Text(
+                text = "Límite de ${NexoRepository.MAX_ACTIVE_PRODUCTS} productos activos alcanzado ($activeProductsCount/${NexoRepository.MAX_ACTIVE_PRODUCTS}). Archiva productos sin stock o contacta al desarrollador (+53 54344906) para la actualización Plus.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface,
+              )
+            }
+          }
+        }
         // Photo picker / camera row
         Row(
           modifier = Modifier.fillMaxWidth(),
@@ -515,6 +540,7 @@ fun ProductFormDialog(
             selectedUnitOption
           }
           when {
+            isAtProductLimit -> errorText = "Límite de ${NexoRepository.MAX_ACTIVE_PRODUCTS} productos activos alcanzado."
             cleanCode.isEmpty() -> errorText = "Código requerido."
             duplicate != null -> errorText = "El código $cleanCode ya pertenece a ${duplicate.name}."
             name.isBlank() -> errorText = "Nombre requerido."
@@ -537,7 +563,7 @@ fun ProductFormDialog(
             )
           }
         },
-        enabled = !isBusy,
+        enabled = !isBusy && !isAtProductLimit,
         modifier = Modifier.testTag("product_save_button"),
       ) {
         Text(confirmButtonLabel)

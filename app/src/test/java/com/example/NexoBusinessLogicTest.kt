@@ -1517,7 +1517,7 @@ class NexoBusinessLogicTest {
     assertTrue(ticket58.contains("1,000,150.00"))
     assertTrue(ticket58.contains("Bajas (P. venta):"))
     assertTrue(ticket58.contains("Aceite Vegetal"))
-    assertTrue(ticket58.contains("Stock bajo al cierre"))
+    assertTrue(ticket58.contains("Stock bajo nuevo"))
     assertTrue(ticket58.lines().all { it.length <= 32 })
 
     val ticket80 = TicketPrinter.shiftPreview(
@@ -1968,7 +1968,8 @@ class NexoBusinessLogicTest {
 
     val cfg = repository.getBusinessConfig()!!
     val preview = TicketPrinter.partialSalesCutPreview(draft10, repository.getShift(shiftId), cfg, 58)
-    assertTrue(preview.contains("CORTE DE VENTAS (10%)"))
+    assertTrue(preview.contains("CORTE DE VENTAS"))
+    assertFalse(preview.contains("10%"))
     assertTrue(preview.contains("20.00"))
 
     // Database state unchanged
@@ -1993,6 +1994,167 @@ class NexoBusinessLogicTest {
 
     val pdf = pdfGenerator.generateAvailableInventoryPdf(products, cfg)
     assertTrue(pdf.exists() && pdf.readText().startsWith("%PDF-"))
+  }
+
+  @Test
+  fun `enforces 550 active product limit while allowing sales and archiving stock-zero items to free slots`() = runBlocking {
+    repository.setupBusinessAndAdmin("Tienda Limite", "Ana", "admin", "1234", "CUP", "CUP ", 0L).getOrThrow()
+    val dao = db.productDao()
+    val now = System.currentTimeMillis()
+    var zeroStockId = 0L
+    var positiveStockId = 0L
+    for (i in 1..NexoRepository.MAX_ACTIVE_PRODUCTS) {
+      val id = dao.insert(
+        com.example.data.local.ProductEntity(
+          code = "CAP-$i",
+          name = "Producto $i",
+          category = "General",
+          costPriceCents = 100L,
+          salePriceCents = 200L,
+          stock = if (i == 1) 0.0 else 5.0,
+          minStock = 1.0,
+          createdAt = now,
+          updatedAt = now,
+        ),
+      )
+      if (i == 1) zeroStockId = id
+      if (i == 2) positiveStockId = id
+    }
+    assertEquals(NexoRepository.MAX_ACTIVE_PRODUCTS, dao.countActiveProducts())
+
+    // 551st active product must fail with clear limit message
+    val overflow = repository.saveProduct(
+      existingId = null,
+      code = "CAP-551",
+      name = "Excedente",
+      description = "",
+      category = "General",
+      costPriceCents = 100L,
+      salePriceCents = 200L,
+      initialStock = 3.0,
+      minStock = 1.0,
+      performedBy = "admin",
+    )
+    assertTrue(overflow.isFailure)
+    assertTrue(overflow.exceptionOrNull()?.message?.contains("550") == true)
+
+    // Sales must continue working at 550 active products
+    val shiftId = repository.openShift(0L, "", "admin").getOrThrow()
+    val saleRes = repository.confirmSale(
+      lines = listOf(SaleCartLine(positiveStockId, 1.0)),
+      discountCents = 0L,
+      paymentMethod = PaymentMethod.CASH,
+      amountPaidCents = 200L,
+      notes = "",
+      performedBy = "admin",
+    )
+    assertTrue(saleRes.isSuccess)
+    repository.closeShift(shiftId, 200L, "[]", "", "admin").getOrThrow()
+
+    // Cannot archive a product with stock > 0
+    val archiveNonZero = repository.setProductActive(positiveStockId, false)
+    assertTrue(archiveNonZero.isFailure)
+
+    // Archiving a stock-0 product frees one slot
+    repository.setProductActive(zeroStockId, false).getOrThrow()
+    assertEquals(NexoRepository.MAX_ACTIVE_PRODUCTS - 1, dao.countActiveProducts())
+
+    // Can now create a new active product (filling 550/550 again)
+    val newProd = repository.saveProduct(
+      existingId = null,
+      code = "CAP-551",
+      name = "Nuevo En Cupo",
+      description = "",
+      category = "General",
+      costPriceCents = 100L,
+      salePriceCents = 200L,
+      initialStock = 3.0,
+      minStock = 1.0,
+      performedBy = "admin",
+    ).getOrThrow()
+    assertEquals(NexoRepository.MAX_ACTIVE_PRODUCTS, dao.countActiveProducts())
+
+    // Reactivating archived item while at 550 active must fail
+    val reactivateFull = repository.setProductActive(zeroStockId, true)
+    assertTrue(reactivateFull.isFailure)
+    assertNotNull(newProd)
+  }
+
+  @Test
+  fun `low stock alerts trigger once per drop across shifts and reset upon restock or shift reopen`() = runBlocking {
+    repository.setupBusinessAndAdmin("Tienda Alertas", "Ana", "admin", "1234", "CUP", "CUP ", 0L).getOrThrow()
+    val prodA = repository.saveProduct(null, "AL-A", "Azúcar", "", "Granos", 100L, 200L, 5.0, 2.0, performedBy = "admin").getOrThrow()
+    val prodB = repository.saveProduct(null, "AL-B", "Sal", "", "Granos", 100L, 200L, 5.0, 2.0, performedBy = "admin").getOrThrow()
+
+    // Shift 1: Sell prodA down to 1.0 (<= minStock 2.0) -> Shift 1 ticket lists Azúcar
+    val s1 = repository.openShift(0L, "", "admin").getOrThrow()
+    repository.confirmSale(listOf(SaleCartLine(prodA.id, 4.0)), 0L, PaymentMethod.CASH, 800L, "", "admin").getOrThrow()
+    repository.closeShift(s1, 800L, "[]", "", "admin").getOrThrow()
+
+    val closed1 = repository.getShift(s1)!!
+    val json1 = JSONObject(closed1.summaryJson)
+    val arr1 = json1.getJSONArray("lowStockProducts")
+    assertEquals(1, arr1.length())
+    assertEquals(prodA.id, arr1.getJSONObject(0).getLong("productId"))
+    assertEquals(1, json1.getInt("lowStockTotalCount"))
+    assertTrue(prodA.id in repository.alertedLowStockIdsFlow.first())
+
+    // Shift 2: prodA is STILL low stock (unchanged), prodB drops to 0.0 -> Shift 2 alerts ONLY prodB
+    val s2 = repository.openShift(0L, "", "admin").getOrThrow()
+    repository.confirmSale(listOf(SaleCartLine(prodB.id, 5.0)), 0L, PaymentMethod.CASH, 1_000L, "", "admin").getOrThrow()
+    repository.closeShift(s2, 1_000L, "[]", "", "admin").getOrThrow()
+
+    val closed2 = repository.getShift(s2)!!
+    val json2 = JSONObject(closed2.summaryJson)
+    val arr2 = json2.getJSONArray("lowStockProducts")
+    assertEquals(1, arr2.length())
+    assertEquals(prodB.id, arr2.getJSONObject(0).getLong("productId"))
+    assertEquals(2, json2.getInt("lowStockTotalCount"))
+    assertEquals(1, json2.getInt("outOfStockTotalCount"))
+
+    // Reopen Shift 2 -> restores alerted set to before Shift 2 (prodA alerted, prodB not yet alerted)
+    repository.reopenLastShift(s2, "admin").getOrThrow()
+    assertTrue(prodA.id in repository.alertedLowStockIdsFlow.first())
+    assertFalse(prodB.id in repository.alertedLowStockIdsFlow.first())
+    repository.closeShift(s2, 1_000L, "[]", "", "admin").getOrThrow()
+    val reclosed2Arr = JSONObject(repository.getShift(s2)!!.summaryJson).getJSONArray("lowStockProducts")
+    assertEquals(1, reclosed2Arr.length())
+    assertEquals(prodB.id, reclosed2Arr.getJSONObject(0).getLong("productId"))
+
+    // Restock prodA above minStock via purchase -> clears prodA from alertedLowStockIds
+    repository.confirmPurchase(
+      supplierName = "Proveedor",
+      purchaseDate = System.currentTimeMillis(),
+      lines = listOf(PurchaseCartLine(prodA.id, 5.0, 100L)),
+      paymentMethod = PaymentMethod.OWNER,
+      notes = "",
+      performedBy = "admin",
+    ).getOrThrow()
+    assertFalse(prodA.id in repository.alertedLowStockIdsFlow.first())
+
+    // Shift 3: prodA drops to 2.0 (<= minStock) again -> alerts prodA again, still ignores prodB
+    val s3 = repository.openShift(0L, "", "admin").getOrThrow()
+    repository.confirmSale(listOf(SaleCartLine(prodA.id, 4.0)), 0L, PaymentMethod.CASH, 800L, "", "admin").getOrThrow()
+    repository.closeShift(s3, 800L, "[]", "", "admin").getOrThrow()
+
+    val arr3 = JSONObject(repository.getShift(s3)!!.summaryJson).getJSONArray("lowStockProducts")
+    assertEquals(1, arr3.length())
+    assertEquals(prodA.id, arr3.getJSONObject(0).getLong("productId"))
+  }
+
+  @Test
+  fun `escPosSelectCodePage emits PC850 and UTF8 exit Chinese mode commands accurately`() {
+    val pc850Cmd = TicketPrinter.escPosSelectCodePage(PrinterTextEncoding.PC850)
+    assertEquals(listOf<Byte>(0x1B, 0x74, 0x02), pc850Cmd.toList())
+
+    val utf8Cmd = TicketPrinter.escPosSelectCodePage(PrinterTextEncoding.UTF8)
+    assertEquals(listOf<Byte>(0x1C, 0x2E), utf8Cmd.toList())
+
+    val sample = "Ñandú café"
+    val pc850Bytes = TicketPrinter.encodeLineBytes(sample, PrinterTextEncoding.PC850)
+    assertEquals(0xA5.toByte(), pc850Bytes[0]) // Ñ in CP850
+    assertEquals(0xA3.toByte(), pc850Bytes[4]) // ú in CP850
+    assertEquals(0x82.toByte(), pc850Bytes[9]) // é in CP850
   }
 }
 

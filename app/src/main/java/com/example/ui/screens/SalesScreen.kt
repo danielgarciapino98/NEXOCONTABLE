@@ -156,6 +156,7 @@ fun SalesScreen(
   var showPosScanner by remember { mutableStateOf(false) }
   var showTicketPreview by remember { mutableStateOf(false) }
   var showPartialCutDialog by remember { mutableStateOf(false) }
+  var showOutOfStockDialog by remember { mutableStateOf(false) }
   var returnDialogTarget by remember { mutableStateOf<SaleWithItems?>(null) }
 
   val (shiftCashAvailableCents, shiftTransferAvailableCents) = remember(activeShift, state.cashMovements) {
@@ -175,6 +176,10 @@ fun SalesScreen(
       }
       cashAvail.coerceAtLeast(0L) to transferAvail.coerceAtLeast(0L)
     }
+  }
+
+  val outOfStockProducts = remember(state.products) {
+    state.products.filter { it.stock <= 0.0 }.sortedBy { it.name.lowercase() }
   }
 
   val filteredProducts = remember(state.products, productSearch) {
@@ -326,11 +331,33 @@ fun SalesScreen(
           }
 
           item {
-            Text(
-              text = "Catálogo disponible (${filteredProducts.size})",
-              style = MaterialTheme.typography.titleSmall,
-              color = MaterialTheme.colorScheme.onBackground,
-            )
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Text(
+                text = "Catálogo disponible (${filteredProducts.size})",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onBackground,
+                modifier = Modifier.weight(1f),
+              )
+              if (outOfStockProducts.isNotEmpty()) {
+                OutlinedButton(
+                  onClick = { showOutOfStockDialog = true },
+                  contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                  modifier = Modifier.heightIn(min = 36.dp).testTag("sales_out_of_stock_button"),
+                ) {
+                  Text(
+                    text = "${outOfStockProducts.size} agotados",
+                    color = nexo.loss,
+                    style = MaterialTheme.typography.labelMedium,
+                    maxLines = 1,
+                    softWrap = false,
+                  )
+                }
+              }
+            }
           }
 
           if (filteredProducts.isEmpty()) {
@@ -881,6 +908,64 @@ fun SalesScreen(
       },
       dismissButton = {
         TextButton(onClick = { editingQtyEntry = null }) { Text("Cancelar") }
+      },
+    )
+  }
+
+  if (showOutOfStockDialog) {
+    AlertDialog(
+      onDismissRequest = { showOutOfStockDialog = false },
+      title = { Text("Productos agotados (${outOfStockProducts.size})") },
+      text = {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          Text(
+            text = "Estos productos tienen stock 0 y permanecen ocultos en Ventas hasta reponer existencias en Inventario o Nueva Entrada.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          LazyColumn(
+            modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            items(outOfStockProducts, key = { it.id }) { item ->
+              Card(
+                shape = MaterialTheme.shapes.small,
+                colors = CardDefaults.cardColors(containerColor = nexo.lossContainer.copy(alpha = 0.45f)),
+                border = BorderStroke(1.dp, nexo.loss.copy(alpha = 0.25f)),
+              ) {
+                Row(
+                  modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                  Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text(
+                      text = item.name,
+                      style = MaterialTheme.typography.bodyMedium,
+                      fontWeight = FontWeight.SemiBold,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                      text = "${item.code} • Mín: ${Formatters.formatQuantity(item.minStock)}",
+                      style = MaterialTheme.typography.labelSmall,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                  }
+                  Text(
+                    text = "Stock 0",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = nexo.loss,
+                    fontWeight = FontWeight.Bold,
+                  )
+                }
+              }
+            }
+          }
+        }
+      },
+      confirmButton = {
+        TextButton(onClick = { showOutOfStockDialog = false }) { Text("Cerrar") }
       },
     )
   }

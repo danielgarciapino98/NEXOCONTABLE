@@ -21,6 +21,7 @@ import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.OutputStream
+import java.nio.charset.StandardCharsets
 import java.text.Normalizer
 import java.util.UUID
 import kotlin.math.abs
@@ -90,6 +91,30 @@ class TicketPrinter(
       '•' to '*'.code.toByte(),
     )
 
+    private val PC850_CHAR_MAP: Map<Char, Byte> = mapOf(
+      'á' to 0xA0.toByte(),
+      'é' to 0x82.toByte(),
+      'í' to 0xA1.toByte(),
+      'ó' to 0xA2.toByte(),
+      'ú' to 0xA3.toByte(),
+      'Á' to 0xB5.toByte(),
+      'É' to 0x90.toByte(),
+      'Í' to 0xD6.toByte(),
+      'Ó' to 0xE0.toByte(),
+      'Ú' to 0xE9.toByte(),
+      'ñ' to 0xA4.toByte(),
+      'Ñ' to 0xA5.toByte(),
+      'ü' to 0x81.toByte(),
+      'Ü' to 0x9A.toByte(),
+      '¿' to 0xA8.toByte(),
+      '¡' to 0xAD.toByte(),
+      '€' to 'E'.code.toByte(),
+      '°' to 0xF8.toByte(),
+      'º' to 0xA7.toByte(),
+      'ª' to 0xA6.toByte(),
+      '•' to '*'.code.toByte(),
+    )
+
     private val WPC1252_CHAR_MAP: Map<Char, Byte> = mapOf(
       'á' to 0xE1.toByte(),
       'é' to 0xE9.toByte(),
@@ -115,7 +140,10 @@ class TicketPrinter(
     )
 
     fun escPosSelectCodePage(encoding: PrinterTextEncoding): ByteArray {
-      return byteArrayOf(0x1B, 0x74, encoding.escTCode.toByte())
+      return when (encoding) {
+        PrinterTextEncoding.UTF8 -> byteArrayOf(0x1C, 0x2E) // FS . desactiva modo multibyte asiático sin cambiar tabla
+        else -> byteArrayOf(0x1B, 0x74, encoding.escTCode.toByte())
+      }
     }
 
     fun stripSpanishAccents(text: String): String {
@@ -140,7 +168,14 @@ class TicketPrinter(
           if (code in 0x20..0x7E) code.toByte() else '?'.code.toByte()
         }
       }
-      val table = if (encoding == PrinterTextEncoding.WPC1252) WPC1252_CHAR_MAP else PC858_CHAR_MAP
+      if (encoding == PrinterTextEncoding.UTF8) {
+        return text.replace('•', '*').toByteArray(StandardCharsets.UTF_8)
+      }
+      val table = when (encoding) {
+        PrinterTextEncoding.WPC1252 -> WPC1252_CHAR_MAP
+        PrinterTextEncoding.PC850 -> PC850_CHAR_MAP
+        else -> PC858_CHAR_MAP
+      }
       val out = ArrayList<Byte>(text.length)
       for (ch in text) {
         val code = ch.code
@@ -375,7 +410,7 @@ class TicketPrinter(
       val sym = config.currencySymbol
       val out = mutableListOf<String>()
       out += wrapLine(config.businessName, cols)
-      out += "CORTE DE VENTAS (${Formatters.formatQuantity(draft.percent)}%)"
+      out += "CORTE DE VENTAS"
       if (shift != null) {
         out += wrapLine("Turno #${shift.id} • ${shift.username}", cols)
       }
@@ -619,19 +654,26 @@ class TicketPrinter(
       }
 
       val lowStockJson: JSONArray? = json?.optJSONArray("lowStockProducts")
-      if (lowStockJson != null && lowStockJson.length() > 0) {
-        lines += "Stock bajo al cierre (${lowStockJson.length()}):"
-        for (i in 0 until lowStockJson.length()) {
-          val o = lowStockJson.optJSONObject(i) ?: continue
-          val name = o.optString("name", o.optString("code", ""))
-          val st = Formatters.formatQuantity(o.optDouble("stock", 0.0))
-          val min = Formatters.formatQuantity(o.optDouble("minStock", 0.0))
-          lines += formatRow("  $name", "$st/$min", cols)
+      if (shift.closedAt != null && lowStockJson != null) {
+        if (lowStockJson.length() > 0) {
+          lines += "Stock bajo nuevo (${lowStockJson.length()}):"
+          for (i in 0 until lowStockJson.length()) {
+            val o = lowStockJson.optJSONObject(i) ?: continue
+            val name = o.optString("name", o.optString("code", ""))
+            val stVal = o.optDouble("stock", 0.0)
+            val st = Formatters.formatQuantity(stVal)
+            val min = Formatters.formatQuantity(o.optDouble("minStock", 0.0))
+            val tag = if (stVal <= 0.0) " [0]" else ""
+            lines += formatRow("  $name$tag", "$st/$min", cols)
+          }
+        } else {
+          lines += "Stock bajo nuevo: Ninguno"
         }
       } else if (lowStockProducts.isNotEmpty()) {
         lines += "Stock bajo al cierre (${lowStockProducts.size}):"
         lowStockProducts.forEach { p ->
-          lines += formatRow("  ${p.name}", "${Formatters.formatQuantity(p.stock)}/${Formatters.formatQuantity(p.minStock)}", cols)
+          val tag = if (p.stock <= 0.0) " [0]" else ""
+          lines += formatRow("  ${p.name}$tag", "${Formatters.formatQuantity(p.stock)}/${Formatters.formatQuantity(p.minStock)}", cols)
         }
       } else {
         lines += "Stock bajo al cierre: Ninguno"
@@ -755,7 +797,7 @@ class TicketPrinter(
 
   suspend fun printTest(config: BusinessConfigEntity): Result<Unit> = withContext(Dispatchers.IO) {
     runCatching {
-      send(testPreview(config, paperWidthMm).lines())
+      sendMultiEncodingTest(config)
     }
   }
 
@@ -773,6 +815,76 @@ class TicketPrinter(
     }
   }
 
+  private fun initPrinter(out: OutputStream, codePageEncoding: PrinterTextEncoding) {
+    out.write(byteArrayOf(0x1B, 0x40)) // ESC @ init
+    out.write(byteArrayOf(0x1C, 0x2E)) // FS . cancela modo chino multibyte (causante de comer tildes/ñ)
+    out.write(escPosSelectCodePage(codePageEncoding)) // ESC t n - tabla de caracteres
+    out.write(byteArrayOf(0x1B, 0x4D, 0x00)) // ESC M 0 - fuente A
+    out.write(byteArrayOf(0x1D, 0x21, 0x00)) // GS ! 0 - tamaño normal
+    out.write(byteArrayOf(0x1B, 0x61, 0x00)) // ESC a 0 - alinear izquierda
+  }
+
+  private fun finishPrint(out: OutputStream) {
+    out.write(byteArrayOf(0x1B, 0x64, 0x02)) // ESC d 2 - avanzar 2 líneas
+    out.write(byteArrayOf(0x1D, 0x56, 0x42, 0x00)) // GS V B - corte parcial
+    out.flush()
+  }
+
+  private suspend fun sendMultiEncodingTest(config: BusinessConfigEntity) {
+    val address = macAddress?.takeIf { it.isNotBlank() }
+      ?: throw IllegalStateException("Configura una impresora en Ajustes.")
+    val adapter = BluetoothAdapter.getDefaultAdapter()
+      ?: throw IllegalStateException("Este dispositivo no tiene Bluetooth.")
+    val device: BluetoothDevice = adapter.getRemoteDevice(address)
+    val socket: BluetoothSocket = device.createRfcommSocketToServiceRecord(SPP_UUID)
+    try {
+      adapter.cancelDiscovery()
+      withTimeout(5_000L) { socket.connect() }
+      val out: OutputStream = socket.outputStream
+      initPrinter(out, encoding)
+      testPreview(config, paperWidthMm).lines().flatMap { wrapLine(it, columns) }.forEach { line ->
+        out.write(encodeLineBytes(line, encoding))
+        out.write(0x0A)
+        out.flush()
+        Thread.sleep(20L)
+      }
+      val header = encodeLineBytes("PRUEBA DE TILDES Y ENIE:", PrinterTextEncoding.ASCII)
+      out.write(header)
+      out.write(0x0A)
+      val testOrder = listOf(
+        PrinterTextEncoding.PC850,
+        PrinterTextEncoding.PC858,
+        PrinterTextEncoding.WPC1252,
+        PrinterTextEncoding.UTF8,
+        PrinterTextEncoding.ASCII,
+      )
+      for (enc in testOrder) {
+        out.write(byteArrayOf(0x1C, 0x2E))
+        out.write(escPosSelectCodePage(enc))
+        val tag = when (enc) {
+          PrinterTextEncoding.PC850 -> "PC850(t2)"
+          PrinterTextEncoding.PC858 -> "PC858(t19)"
+          PrinterTextEncoding.WPC1252 -> "W1252(t16)"
+          PrinterTextEncoding.UTF8 -> "UTF-8"
+          PrinterTextEncoding.ASCII -> "ASCII"
+        }
+        val sampleLine = "$tag: áéíóú ñÑ ¿¡"
+        out.write(encodeLineBytes(sampleLine, enc))
+        out.write(0x0A)
+        out.flush()
+        Thread.sleep(25L)
+      }
+      out.write(escPosSelectCodePage(encoding))
+      out.write(encodeLineBytes(separator(columns), encoding))
+      out.write(0x0A)
+      out.write(encodeLineBytes("Elige la opcion legible en Ajustes.", encoding))
+      out.write(0x0A)
+      finishPrint(out)
+    } finally {
+      runCatching { socket.close() }
+    }
+  }
+
   private suspend fun send(lines: List<String>) {
     val address = macAddress?.takeIf { it.isNotBlank() }
       ?: throw IllegalStateException("Configura una impresora en Ajustes.")
@@ -784,20 +896,14 @@ class TicketPrinter(
       adapter.cancelDiscovery()
       withTimeout(5_000L) { socket.connect() }
       val out: OutputStream = socket.outputStream
-      out.write(byteArrayOf(0x1B, 0x40)) // ESC @ init
-      out.write(escPosSelectCodePage(encoding)) // ESC t n - tabla de caracteres
-      out.write(byteArrayOf(0x1B, 0x4D, 0x00)) // ESC M 0 - fuente A
-      out.write(byteArrayOf(0x1D, 0x21, 0x00)) // GS ! 0 - tamaño normal
-      out.write(byteArrayOf(0x1B, 0x61, 0x00)) // ESC a 0 - alinear izquierda
+      initPrinter(out, encoding)
       lines.flatMap { wrapLine(it, columns) }.forEach { line ->
         out.write(encodeLineBytes(line, encoding))
         out.write(0x0A)
         out.flush()
         Thread.sleep(20L)
       }
-      out.write(byteArrayOf(0x1B, 0x64, 0x02)) // ESC d 2 - avanzar 2 líneas
-      out.write(byteArrayOf(0x1D, 0x56, 0x42, 0x00)) // GS V B - corte parcial
-      out.flush()
+      finishPrint(out)
     } finally {
       runCatching { socket.close() }
     }

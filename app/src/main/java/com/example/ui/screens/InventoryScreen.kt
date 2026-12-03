@@ -31,6 +31,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.Category
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Edit
@@ -41,6 +42,8 @@ import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.SwapVert
+import androidx.compose.material.icons.outlined.Unarchive
+import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -85,6 +88,7 @@ import com.example.core.ProductMetadataCodec
 import com.example.core.TicketPrinter
 import com.example.data.local.MovementType
 import com.example.data.local.ProductEntity
+import com.example.data.repository.NexoRepository
 import com.example.ui.NexoAppState
 import com.example.ui.components.BarcodeScannerDialog
 import com.example.ui.components.ClearTextButton
@@ -95,12 +99,19 @@ import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalNexoColors
 import java.io.File
 
+enum class InventoryFilterMode {
+  ALL,
+  LOW_STOCK,
+  OUT_OF_STOCK,
+  ARCHIVED,
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun InventoryScreen(
   state: NexoAppState,
   isBusy: Boolean,
-  initialLowStockOnly: Boolean,
+  initialFilterMode: InventoryFilterMode = InventoryFilterMode.ALL,
   externalNewProductCode: String? = null,
   onClearExternalNewProductCode: () -> Unit = {},
   scannedProduct: ProductEntity? = null,
@@ -146,6 +157,7 @@ fun InventoryScreen(
   onSaveAvailableInventoryPdf: (Context, Uri) -> Unit = { _, _ -> },
   onShareAvailableInventoryPdf: () -> Unit = {},
   onPrintAvailableInventoryPdf: (Context) -> Unit = {},
+  onSetProductActive: (Long, Boolean, () -> Unit) -> Unit = { _, _, cb -> cb() },
   onMessage: (String) -> Unit = {},
 ) {
   val nexo = LocalNexoColors.current
@@ -168,7 +180,10 @@ fun InventoryScreen(
   var searchQuery by remember { mutableStateOf("") }
   val searchFocusRequester = remember { FocusRequester() }
   var selectedCategory by remember { mutableStateOf("Todas") }
-  var lowStockOnly by remember(initialLowStockOnly) { mutableStateOf(initialLowStockOnly) }
+  var filterMode by remember { mutableStateOf(initialFilterMode) }
+  LaunchedEffect(initialFilterMode) {
+    filterMode = initialFilterMode
+  }
 
   var editingProduct by remember { mutableStateOf<ProductEntity?>(null) }
   var showCreateDialog by remember { mutableStateOf(false) }
@@ -180,8 +195,16 @@ fun InventoryScreen(
   var showCategoriesDialog by remember { mutableStateOf(false) }
   var showAvailableExportDialog by remember { mutableStateOf(false) }
   var hideScannedDialog by remember { mutableStateOf(false) }
-  val availableStockCount = remember(state.products) {
-    state.products.count { it.isActive && it.stock > 0.0 }
+  val (availableStockCount, outOfStockCount, lowStockCount) = remember(state.products) {
+    var avail = 0
+    var out = 0
+    var low = 0
+    for (p in state.products) {
+      if (p.isActive && p.stock > 0.0) avail++
+      if (p.stock <= 0.0) out++
+      if (p.stock <= p.minStock) low++
+    }
+    Triple(avail, out, low)
   }
   LaunchedEffect(scannedProduct) {
     if (scannedProduct != null) hideScannedDialog = false
@@ -212,16 +235,21 @@ fun InventoryScreen(
     listOf("Todas") + mergedCategoryNames
   }
 
-  val filteredProducts = remember(state.products, searchQuery, selectedCategory, lowStockOnly) {
+  val filteredProducts = remember(state.products, state.archivedProducts, searchQuery, selectedCategory, filterMode) {
     val q = searchQuery.trim().lowercase()
-    state.products.filter { p ->
+    val source = if (filterMode == InventoryFilterMode.ARCHIVED) state.archivedProducts else state.products
+    source.filter { p ->
       val matchQuery = q.isEmpty() ||
         p.name.lowercase().contains(q) ||
         p.code.lowercase().contains(q) ||
         p.category.lowercase().contains(q)
       val matchCat = selectedCategory == "Todas" || p.category.equals(selectedCategory, ignoreCase = true)
-      val matchLow = !lowStockOnly || p.stock <= p.minStock
-      matchQuery && matchCat && matchLow
+      val matchMode = when (filterMode) {
+        InventoryFilterMode.ALL, InventoryFilterMode.ARCHIVED -> true
+        InventoryFilterMode.LOW_STOCK -> p.stock <= p.minStock
+        InventoryFilterMode.OUT_OF_STOCK -> p.stock <= 0.0
+      }
+      matchQuery && matchCat && matchMode
     }.sortedBy { it.name.lowercase() }
   }
 
@@ -258,7 +286,7 @@ fun InventoryScreen(
         Tab(
           selected = selectedTab == 0,
           onClick = { selectedTab = 0 },
-          text = { Text("Productos (${state.products.size})") },
+          text = { Text("Productos (${state.products.size}/${NexoRepository.MAX_ACTIVE_PRODUCTS})") },
           modifier = Modifier.testTag("inventory_tab_products"),
         )
         Tab(
@@ -356,16 +384,74 @@ fun InventoryScreen(
                 )
               }
               FilterChip(
-                selected = lowStockOnly,
-                onClick = { lowStockOnly = !lowStockOnly },
-                label = { Text("Poco inventario") },
+                selected = filterMode == InventoryFilterMode.OUT_OF_STOCK,
+                onClick = {
+                  filterMode = if (filterMode == InventoryFilterMode.OUT_OF_STOCK) {
+                    InventoryFilterMode.ALL
+                  } else {
+                    InventoryFilterMode.OUT_OF_STOCK
+                  }
+                },
+                label = { Text("Agotados ($outOfStockCount)") },
+                modifier = Modifier.testTag("inventory_filter_out_of_stock"),
               )
+              FilterChip(
+                selected = filterMode == InventoryFilterMode.LOW_STOCK,
+                onClick = {
+                  filterMode = if (filterMode == InventoryFilterMode.LOW_STOCK) {
+                    InventoryFilterMode.ALL
+                  } else {
+                    InventoryFilterMode.LOW_STOCK
+                  }
+                },
+                label = { Text("Poco inventario ($lowStockCount)") },
+                modifier = Modifier.testTag("inventory_filter_low_stock"),
+              )
+              if (state.archivedProducts.isNotEmpty() || filterMode == InventoryFilterMode.ARCHIVED) {
+                FilterChip(
+                  selected = filterMode == InventoryFilterMode.ARCHIVED,
+                  onClick = {
+                    filterMode = if (filterMode == InventoryFilterMode.ARCHIVED) {
+                      InventoryFilterMode.ALL
+                    } else {
+                      InventoryFilterMode.ARCHIVED
+                    }
+                  },
+                  leadingIcon = { Icon(Icons.Outlined.Archive, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                  label = { Text("Archivados (${state.archivedProducts.size})") },
+                  modifier = Modifier.testTag("inventory_filter_archived"),
+                )
+              }
               categories.forEach { cat ->
                 FilterChip(
                   selected = selectedCategory == cat,
                   onClick = { selectedCategory = cat },
                   label = { Text(cat) },
                 )
+              }
+            }
+          }
+
+          if (state.products.size >= NexoRepository.MAX_ACTIVE_PRODUCTS) {
+            item {
+              Card(
+                shape = MaterialTheme.shapes.medium,
+                colors = CardDefaults.cardColors(containerColor = nexo.warningContainer),
+                border = BorderStroke(1.dp, nexo.warning.copy(alpha = 0.5f)),
+                modifier = Modifier.fillMaxWidth().testTag("inventory_limit_banner"),
+              ) {
+                Row(
+                  modifier = Modifier.padding(12.dp),
+                  verticalAlignment = Alignment.Top,
+                  horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                  Icon(Icons.Outlined.WarningAmber, contentDescription = null, tint = nexo.warning, modifier = Modifier.size(20.dp))
+                  Text(
+                    text = "Catálogo al máximo (${state.products.size}/${NexoRepository.MAX_ACTIVE_PRODUCTS} activos). Archiva productos en desuso (stock 0) para liberar espacio o solicita al desarrollador (+53 54344906) la actualización Plus.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                  )
+                }
               }
             }
           }
@@ -396,7 +482,11 @@ fun InventoryScreen(
               EmptyStateCard(
                 icon = Icons.Outlined.Inventory2,
                 title = "Sin productos que mostrar",
-                description = "Toca el botón + para registrar productos sin límite de cantidad.",
+                description = if (filterMode == InventoryFilterMode.ARCHIVED) {
+                  "No tienes productos archivados."
+                } else {
+                  "Toca el botón + para registrar productos (hasta ${NexoRepository.MAX_ACTIVE_PRODUCTS} activos)."
+                },
               )
             }
           } else {
@@ -484,7 +574,7 @@ fun InventoryScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                   ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                       Text(
                         text = "Costo: ${Formatters.formatMoney(product.costPriceCents, sym)}  •  Venta: ${Formatters.formatMoney(product.salePriceCents, sym)}",
                         style = MaterialTheme.typography.bodySmall,
@@ -494,10 +584,26 @@ fun InventoryScreen(
                       )
                       Text(
                         text = "Mínimo: ${Formatters.formatQuantity(product.minStock)}" +
-                          if (isOutOfStock) "  •  Oculto en POS hasta reponer" else "",
+                          when {
+                            !product.isActive -> "  •  Archivado (no consume cupo)"
+                            isOutOfStock -> "  •  Oculto en POS hasta reponer"
+                            else -> ""
+                          },
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (isOutOfStock) nexo.loss else MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = if (!product.isActive || isOutOfStock) nexo.loss else MaterialTheme.colorScheme.onSurfaceVariant,
                       )
+                    }
+                    if (!product.isActive && canWrite) {
+                      Spacer(Modifier.width(8.dp))
+                      TextButton(
+                        onClick = { onSetProductActive(product.id, true) {} },
+                        enabled = !isBusy,
+                        modifier = Modifier.testTag("reactivate_product_${product.id}"),
+                      ) {
+                        Icon(Icons.Outlined.Unarchive, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Reactivar")
+                      }
                     }
                   }
                 }
@@ -587,6 +693,7 @@ fun InventoryScreen(
       existingProducts = state.products,
       currencySymbol = sym,
       isBusy = isBusy,
+      activeProductsCount = state.products.size,
       onCreateTempCameraUri = onCreateTempCameraUri,
       onSaveProductImageUri = onSaveProductImageUri,
       onSaveProductImageFile = onSaveProductImageFile,
@@ -760,26 +867,61 @@ fun InventoryScreen(
       onDismissRequest = { menuProduct = null },
       title = { Text(p.name) },
       text = {
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
           Text("Elige una acción:")
-          Button(onClick = {
-            showCreateDialog = false
-            prefillCodeForNew = ""
-            editingProduct = p
-            menuProduct = null
-          }, modifier = Modifier.fillMaxWidth()) { Text("Editar") }
-          Button(onClick = {
-            movementTargetProduct = p
-            menuProduct = null
-          }, modifier = Modifier.fillMaxWidth()) { Text("Movimientos") }
-          Button(onClick = {
-            adjustTargetProduct = p
-            menuProduct = null
-          }, modifier = Modifier.fillMaxWidth()) { Text("Ajustar") }
+          if (p.isActive) {
+            Button(onClick = {
+              showCreateDialog = false
+              prefillCodeForNew = ""
+              editingProduct = p
+              menuProduct = null
+            }, modifier = Modifier.fillMaxWidth()) { Text("Editar") }
+            Button(onClick = {
+              movementTargetProduct = p
+              menuProduct = null
+            }, modifier = Modifier.fillMaxWidth()) { Text("Movimientos") }
+            Button(onClick = {
+              adjustTargetProduct = p
+              menuProduct = null
+            }, modifier = Modifier.fillMaxWidth()) { Text("Ajustar") }
+            HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+            OutlinedButton(
+              onClick = {
+                onSetProductActive(p.id, false) { menuProduct = null }
+              },
+              enabled = !isBusy && p.stock <= 0.0001,
+              modifier = Modifier.fillMaxWidth().testTag("archive_product_menu_button"),
+            ) {
+              Icon(Icons.Outlined.Archive, contentDescription = null, modifier = Modifier.size(18.dp))
+              Spacer(Modifier.width(6.dp))
+              Text("Archivar (liberar cupo)")
+            }
+            if (p.stock > 0.0001) {
+              Text(
+                text = "Solo puedes archivar productos con stock en 0.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
+          } else {
+            Button(
+              onClick = {
+                onSetProductActive(p.id, true) { menuProduct = null }
+              },
+              enabled = !isBusy,
+              modifier = Modifier.fillMaxWidth().testTag("reactivate_product_menu_button"),
+            ) {
+              Icon(Icons.Outlined.Unarchive, contentDescription = null, modifier = Modifier.size(18.dp))
+              Spacer(Modifier.width(6.dp))
+              Text("Reactivar en catálogo activo")
+            }
+          }
         }
       },
       confirmButton = {},
-      dismissButton = {},
+      dismissButton = {
+        TextButton(onClick = { menuProduct = null }) { Text("Cerrar") }
+      },
     )
   }
 

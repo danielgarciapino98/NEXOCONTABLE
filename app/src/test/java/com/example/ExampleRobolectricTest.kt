@@ -178,7 +178,8 @@ class ExampleRobolectricTest {
     composeTestRule.waitForIdle()
 
     // Open Baja / ajuste modal -> product selector dropdown and Consumo trabajador reason are displayed
-    composeTestRule.onNodeWithTag("shift_writeoff_dialog_button").performScrollTo().performClick()
+    composeTestRule.onNodeWithTag("shift_close_list").performScrollToNode(hasTestTag("shift_writeoff_dialog_button"))
+    composeTestRule.onNodeWithTag("shift_writeoff_dialog_button").performClick()
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("shift_writeoff_product_dropdown").assertIsDisplayed()
     composeTestRule.onNodeWithText("Consumo trabajador").assertIsDisplayed()
@@ -186,7 +187,8 @@ class ExampleRobolectricTest {
     composeTestRule.waitForIdle()
 
     // Tap product card -> opens unified Conteo físico / Baja o consumo modal
-    composeTestRule.onNodeWithTag("shift_product_card_$productId").performScrollTo().performClick()
+    composeTestRule.onNodeWithTag("shift_close_list").performScrollToNode(hasTestTag("shift_product_card_$productId"))
+    composeTestRule.onNodeWithTag("shift_product_card_$productId").performClick()
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("shift_product_mode_writeoff").assertIsDisplayed()
     composeTestRule.onNodeWithTag("shift_product_mode_count").assertIsDisplayed()
@@ -194,12 +196,14 @@ class ExampleRobolectricTest {
     composeTestRule.waitForIdle()
 
     // Enter physical count 8 on the single inline field (deficit 2)
-    composeTestRule.onNodeWithTag("shift_final_stock_$productId").performScrollTo().performTextReplacement("8")
+    composeTestRule.onNodeWithTag("shift_close_list").performScrollToNode(hasTestTag("shift_final_stock_$productId"))
+    composeTestRule.onNodeWithTag("shift_final_stock_$productId").performTextReplacement("8")
     composeTestRule.waitForIdle()
 
     // Count 500.00 CUP cash and confirm close -> triggers discrepancy confirmation dialog due to 2 bajas
-    composeTestRule.onNodeWithTag("shift_cash_counted_input").performScrollTo().performTextReplacement("500.00")
-    composeTestRule.onNodeWithTag("shift_confirm_close_button").performScrollTo().performClick()
+    composeTestRule.onNodeWithTag("shift_close_list").performScrollToNode(hasTestTag("shift_cash_counted_input"))
+    composeTestRule.onNodeWithTag("shift_cash_counted_input").performTextReplacement("500.00")
+    composeTestRule.onNodeWithTag("shift_confirm_close_button").performClick()
 
     composeTestRule.waitUntil(timeoutMillis = 5_000) {
       composeTestRule.onAllNodesWithTag("shift_discrepancy_confirm_button").fetchSemanticsNodes().isNotEmpty()
@@ -364,6 +368,56 @@ class ExampleRobolectricTest {
       composeTestRule.onAllNodesWithText("Nuevo producto para entrada").fetchSemanticsNodes().isNotEmpty()
     }
     composeTestRule.onNodeWithText("NO-EXISTE-99").assertIsDisplayed()
+  }
+
+  @Test
+  fun `dashboard alerts bell and sales out-of-stock pill display stock 0 products cleanly`() {
+    val app = ApplicationProvider.getApplicationContext<NexoApplication>()
+    runBlocking {
+      app.container.repository.setupBusinessAndAdmin(
+        businessName = "Tienda Alertas UI",
+        ownerName = "Laura",
+        username = "admin",
+        password = "1234",
+        currencyCode = "CUP",
+        currencySymbol = "CUP ",
+        initialCashCents = 0L,
+      ).getOrThrow()
+      app.container.repository.login("admin", "1234").getOrThrow()
+      app.container.repository.saveProduct(null, "ZERO-UI", "Leche Agotada", "", "Lácteos", 100L, 200L, 0.0, 2.0, performedBy = "admin").getOrThrow()
+      app.container.repository.saveProduct(null, "LOW-UI", "Café Bajo", "", "Bebidas", 100L, 200L, 1.0, 3.0, performedBy = "admin").getOrThrow()
+    }
+
+    val viewModel = com.example.ui.NexoViewModel(
+      repository = app.container.repository,
+      backupManager = app.container.backupManager,
+      pdfGenerator = app.container.pdfGenerator,
+      imageStore = app.container.imageStore,
+    )
+
+    composeTestRule.setContent {
+      com.example.ui.theme.NexoContableTheme {
+        NexoContableRoot(viewModel = viewModel)
+      }
+    }
+
+    composeTestRule.waitUntil(timeoutMillis = 10_000) {
+      composeTestRule.onAllNodesWithTag("dashboard_alerts_bell").fetchSemanticsNodes().isNotEmpty()
+    }
+    composeTestRule.onNodeWithTag("dashboard_alerts_bell").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("dashboard_alerts_dialog").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("alert_item_out_of_stock").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("alert_item_low_stock").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Cerrar").performClick()
+    composeTestRule.waitForIdle()
+
+    // Navigate to Sales -> verify out-of-stock badge lists Leche Agotada
+    composeTestRule.onNodeWithTag("nav_sales").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("sales_out_of_stock_button").assertIsDisplayed().performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithText("Leche Agotada").assertIsDisplayed()
   }
 }
 

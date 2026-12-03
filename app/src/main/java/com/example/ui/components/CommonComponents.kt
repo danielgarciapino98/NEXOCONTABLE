@@ -99,39 +99,32 @@ fun ProductThumbnail(
   val request = remember(imagePath, pxSize, context) {
     if (imagePath.isNullOrBlank()) null
     else {
-      val file = java.io.File(imagePath)
-      if (file.exists() && file.isFile) {
-        ImageRequest.Builder(context)
-          .data(file)
-          .size(pxSize)
-          .crossfade(false)
-          .build()
-      } else null
+      ImageRequest.Builder(context)
+        .data(java.io.File(imagePath))
+        .size(pxSize)
+        .crossfade(false)
+        .build()
     }
   }
-  if (request != null) {
-    coil.compose.AsyncImage(
-      model = request,
-      contentDescription = contentDescription,
-      contentScale = ContentScale.Crop,
-      modifier = modifier
-        .size(size)
-        .clip(RoundedCornerShape(10.dp))
-        .background(MaterialTheme.colorScheme.surfaceVariant),
+  Box(
+    modifier = modifier
+      .size(size)
+      .clip(RoundedCornerShape(10.dp))
+      .background(MaterialTheme.colorScheme.surfaceVariant),
+    contentAlignment = Alignment.Center,
+  ) {
+    Icon(
+      imageVector = Icons.Outlined.Inventory2,
+      contentDescription = if (request == null) contentDescription else null,
+      tint = MaterialTheme.colorScheme.onSurfaceVariant,
+      modifier = Modifier.size(size * 0.48f),
     )
-  } else {
-    Box(
-      modifier = modifier
-        .size(size)
-        .clip(RoundedCornerShape(10.dp))
-        .background(MaterialTheme.colorScheme.surfaceVariant),
-      contentAlignment = Alignment.Center,
-    ) {
-      Icon(
-        imageVector = androidx.compose.material.icons.Icons.Outlined.Inventory2,
+    if (request != null) {
+      coil.compose.AsyncImage(
+        model = request,
         contentDescription = contentDescription,
-        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.size(size * 0.48f),
+        contentScale = ContentScale.Crop,
+        modifier = Modifier.matchParentSize(),
       )
     }
   }

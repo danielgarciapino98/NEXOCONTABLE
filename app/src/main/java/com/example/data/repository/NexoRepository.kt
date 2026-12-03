@@ -142,9 +142,14 @@ class NexoRepository(
   private val consumedTokenDao = db.consumedLicenseTokenDao()
   private val workShiftDao = db.workShiftDao()
 
+  companion object {
+    const val MAX_ACTIVE_PRODUCTS = 550
+  }
+
   val businessConfigFlow: Flow<BusinessConfigEntity?> = configDao.observeConfig()
   val usersFlow = userDao.observeUsers()
   val productsFlow: Flow<List<ProductEntity>> = productDao.observeActiveProducts()
+  val archivedProductsFlow: Flow<List<ProductEntity>> = productDao.observeArchivedProducts()
   val movementsFlow: Flow<List<InventoryMovementEntity>> = movementDao.observeAll()
   val salesFlow: Flow<List<SaleWithItems>> = saleDao.observeSalesWithItems()
   val purchasesFlow: Flow<List<PurchaseWithItems>> = purchaseDao.observePurchasesWithItems()
@@ -159,6 +164,7 @@ class NexoRepository(
   val loggedInUsernameFlow: Flow<String?> = sessionPreferences.loggedInUsername
   val maxObservedTimeMsFlow: Flow<Long> = sessionPreferences.maxObservedTimeMs
   val savedCategoriesFlow: Flow<List<String>> = sessionPreferences.savedCategories
+  val alertedLowStockIdsFlow: Flow<Set<Long>> = sessionPreferences.alertedLowStockProductIds
 
   suspend fun getInstallationId(): String = sessionPreferences.getOrCreateInstallationId()
 
@@ -328,10 +334,16 @@ class NexoRepository(
           )
         }
       }
+      val prevAlertedIds = sessionPreferences.getAlertedLowStockProductIds()
+      val activeLowStockAll = allProductsAfter.filter { it.isActive && it.stock <= it.minStock }
+      val stillLowIds = activeLowStockAll.map { it.id }.toSet()
+      val newlyLowStock = activeLowStockAll.filter { it.id !in prevAlertedIds }
+      val outOfStockTotalCount = allProductsAfter.count { it.isActive && it.stock <= 0.0 }
       val lowStockArr = JSONArray().apply {
-        allProductsAfter.filter { it.isActive && it.stock <= it.minStock }.forEach { p ->
+        newlyLowStock.forEach { p ->
           put(
             JSONObject().apply {
+              put("productId", p.id)
               put("code", p.code)
               put("name", p.name)
               put("stock", p.stock)
@@ -367,6 +379,8 @@ class NexoRepository(
         put("writeOffUnits", writeOffUnits)
         put("writeOffDetails", writeOffDetailsArr)
         put("lowStockProducts", lowStockArr)
+        put("lowStockTotalCount", activeLowStockAll.size)
+        put("outOfStockTotalCount", outOfStockTotalCount)
         put("differenceCents", cashDifference)
       }.toString()
 
@@ -402,6 +416,9 @@ class NexoRepository(
           createdAt = now,
         )
       )
+      (prevAlertedIds.intersect(stillLowIds)) + newlyLowStock.map { it.id }
+    }.let { updatedAlertedIds ->
+      sessionPreferences.setAlertedLowStockProductIds(updatedAlertedIds)
     }
     shiftId
   }
@@ -418,6 +435,13 @@ class NexoRepository(
     }
     val closedAt = latestClosed.closedAt
       ?: throw BusinessRuleException("El turno seleccionado ya está abierto.")
+
+    val alertedIdsFromReopenedShift = runCatching {
+      val arr = JSONObject(latestClosed.summaryJson).optJSONArray("lowStockProducts") ?: return@runCatching emptyList<Long>()
+      (0 until arr.length()).mapNotNull { idx ->
+        arr.optJSONObject(idx)?.optLong("productId", -1L)?.takeIf { it > 0L }
+      }
+    }.getOrDefault(emptyList())
 
     db.withTransaction {
       val closingMovements = movementDao.getAll().filter {
@@ -453,6 +477,9 @@ class NexoRepository(
           notes = reopenedNote,
         )
       )
+    }
+    if (alertedIdsFromReopenedShift.isNotEmpty()) {
+      sessionPreferences.clearAlertedLowStockProductIds(alertedIdsFromReopenedShift)
     }
     shiftId
   }
@@ -799,6 +826,12 @@ class NexoRepository(
       }
 
       if (existingId == null) {
+        val activeCount = productDao.countActiveProducts()
+        if (activeCount >= MAX_ACTIVE_PRODUCTS) {
+          throw BusinessRuleException(
+            "Límite de $MAX_ACTIVE_PRODUCTS productos activos alcanzado. Archiva productos en desuso o contacta al desarrollador para una actualización Plus."
+          )
+        }
         val entity = ProductEntity(
           code = cleanCode,
           name = cleanName,
@@ -856,8 +889,36 @@ class NexoRepository(
         productDao.update(updated)
         updated
       }
-    }.also {
+    }.also { saved ->
       sessionPreferences.addSavedCategory(cleanCategory)
+      if (saved.stock > saved.minStock) {
+        sessionPreferences.clearAlertedLowStockProductIds(listOf(saved.id))
+      }
+    }
+  }
+
+  suspend fun setProductActive(productId: Long, active: Boolean): Result<Unit> = runCatching {
+    ensureWriteLicenseAllowed()
+    val now = System.currentTimeMillis()
+    db.withTransaction {
+      val product = productDao.getById(productId) ?: throw BusinessRuleException("Producto no encontrado.")
+      if (active == product.isActive) return@withTransaction
+      if (active) {
+        val activeCount = productDao.countActiveProducts()
+        if (activeCount >= MAX_ACTIVE_PRODUCTS) {
+          throw BusinessRuleException(
+            "Límite de $MAX_ACTIVE_PRODUCTS productos activos alcanzado. Archiva otro producto o contacta al desarrollador para una actualización Plus."
+          )
+        }
+      } else if (product.stock > 0.0001) {
+        throw BusinessRuleException(
+          "El producto tiene stock (${Formatters.formatQuantity(product.stock)}). Ajusta su existencia a 0 antes de archivarlo."
+        )
+      }
+      productDao.update(product.copy(isActive = active, updatedAt = now))
+    }
+    if (!active) {
+      sessionPreferences.clearAlertedLowStockProductIds(listOf(productId))
     }
   }
 
@@ -980,6 +1041,11 @@ class NexoRepository(
           timestamp = now,
         )
       )
+      newStock > product.minStock
+    }.let { recoveredAboveMin ->
+      if (recoveredAboveMin) {
+        sessionPreferences.clearAlertedLowStockProductIds(listOf(productId))
+      }
     }
   }
 
@@ -1149,6 +1215,7 @@ class NexoRepository(
     val cfg = configDao.getConfig()
     val sym = cfg?.currencySymbol ?: "CUP "
 
+    val recoveredIds = mutableListOf<Long>()
     db.withTransaction {
       val activeShift = workShiftDao.getActive()
         ?: throw BusinessRuleException("Abre un turno antes de registrar una devolución.")
@@ -1193,6 +1260,7 @@ class NexoRepository(
           if (req.restockToSellable) {
             val newStock = product.stock + cleanQty
             productDao.update(product.copy(stock = newStock, updatedAt = now))
+            if (newStock > product.minStock) recoveredIds += product.id
             movementDao.insert(
               InventoryMovementEntity(
                 productId = product.id,
@@ -1313,6 +1381,9 @@ class NexoRepository(
         )
       }
     }
+    if (recoveredIds.isNotEmpty()) {
+      sessionPreferences.clearAlertedLowStockProductIds(recoveredIds)
+    }
 
     saleDao.getSaleWithItems(saleId)
       ?: throw BusinessRuleException("No se pudo recuperar la venta actualizada.")
@@ -1341,7 +1412,7 @@ class NexoRepository(
 
     db.withTransaction {
       val existingOp = purchaseDao.findByOperationId(clientOperationId)
-      if (existingOp != null) return@withTransaction existingOp.id
+      if (existingOp != null) return@withTransaction existingOp.id to emptyList()
 
       val activeShift = workShiftDao.getActive()
       if (activeShift == null && paymentMethod != PaymentMethod.OWNER) {
@@ -1467,6 +1538,15 @@ class NexoRepository(
             shiftId = activeShift.id,
           )
         )
+      }
+      val purchasedRecoveredIds = lines.mapNotNull { line ->
+        val p = productDao.getById(line.productId)
+        if (p != null && p.stock > p.minStock) p.id else null
+      }
+      purchaseId to purchasedRecoveredIds
+    }.let { (purchaseId, recoveredIds) ->
+      if (recoveredIds.isNotEmpty()) {
+        sessionPreferences.clearAlertedLowStockProductIds(recoveredIds)
       }
       purchaseId
     }
@@ -1927,6 +2007,15 @@ class NexoRepository(
         )
       }
       invAuditDao.insertItems(itemEntities)
+      val recoveredIds = lines.mapNotNull { line ->
+        val p = productDao.getById(line.productId)
+        if (p != null && p.stock > p.minStock) p.id else null
+      }
+      auditId to recoveredIds
+    }.let { (auditId, recoveredIds) ->
+      if (recoveredIds.isNotEmpty()) {
+        sessionPreferences.clearAlertedLowStockProductIds(recoveredIds)
+      }
       auditId
     }
   }

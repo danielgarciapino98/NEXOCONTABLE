@@ -75,6 +75,12 @@ interface ProductDao {
   @Query("SELECT * FROM products WHERE isActive = 1 ORDER BY name COLLATE NOCASE ASC")
   fun observeActiveProducts(): Flow<List<ProductEntity>>
 
+  @Query("SELECT * FROM products WHERE isActive = 0 ORDER BY name COLLATE NOCASE ASC")
+  fun observeArchivedProducts(): Flow<List<ProductEntity>>
+
+  @Query("SELECT COUNT(*) FROM products WHERE isActive = 1")
+  suspend fun countActiveProducts(): Int
+
   @Query("SELECT * FROM products ORDER BY name COLLATE NOCASE ASC")
   suspend fun getAllProducts(): List<ProductEntity>
 

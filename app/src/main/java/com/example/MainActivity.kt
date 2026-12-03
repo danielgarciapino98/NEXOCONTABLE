@@ -70,6 +70,7 @@ import com.example.ui.screens.AuditsScreen
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.FinanceScreen
+import com.example.ui.screens.InventoryFilterMode
 import com.example.ui.screens.InventoryScreen
 import com.example.ui.screens.LicenseGateScreen
 import com.example.ui.screens.ManagementScreen
@@ -263,7 +264,7 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
           viewModel.setCurrentRoute(currentDestination?.route ?: NexoRoutes.DASHBOARD)
         }
 
-        var inventoryLowStockFilter by remember { mutableStateOf(false) }
+        var inventoryFilterMode by remember { mutableStateOf(InventoryFilterMode.ALL) }
         var managementSubTab by remember { mutableIntStateOf(0) }
         var auditsInitialTab by remember { mutableIntStateOf(0) }
         var externalNewProductCode by remember { mutableStateOf<String?>(null) }
@@ -295,7 +296,7 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
                     NavigationBarItem(
                       selected = selected,
                       onClick = {
-                        if (item.route == NexoRoutes.INVENTORY) inventoryLowStockFilter = false
+                        if (item.route == NexoRoutes.INVENTORY) inventoryFilterMode = InventoryFilterMode.ALL
                         navigateSingleTop(item.route)
                       },
                       icon = {
@@ -331,7 +332,7 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
                     NavigationRailItem(
                       selected = selected,
                       onClick = {
-                        if (item.route == NexoRoutes.INVENTORY) inventoryLowStockFilter = false
+                        if (item.route == NexoRoutes.INVENTORY) inventoryFilterMode = InventoryFilterMode.ALL
                         navigateSingleTop(item.route)
                       },
                       icon = {
@@ -366,7 +367,11 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
                     onCloseShiftRequested = { navController.navigate(NexoRoutes.SHIFT_CLOSE) },
                     onSelectPeriod = viewModel::setDashboardPeriod,
                     onNavigateToLowStock = {
-                      inventoryLowStockFilter = true
+                      inventoryFilterMode = InventoryFilterMode.LOW_STOCK
+                      navigateSingleTop(NexoRoutes.INVENTORY)
+                    },
+                    onNavigateToOutOfStock = {
+                      inventoryFilterMode = InventoryFilterMode.OUT_OF_STOCK
                       navigateSingleTop(NexoRoutes.INVENTORY)
                     },
                     onNavigateToReports = {
@@ -408,7 +413,7 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
                     onPrintTicket = viewModel::printTicket,
                     onBarcodeNotFoundCreateProduct = { code ->
                       externalNewProductCode = code
-                      inventoryLowStockFilter = false
+                      inventoryFilterMode = InventoryFilterMode.ALL
                       navigateSingleTop(NexoRoutes.INVENTORY)
                     },
                     onMessage = viewModel::notifyMessage,
@@ -422,7 +427,7 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
                   InventoryScreen(
                     state = state,
                     isBusy = isBusy,
-                    initialLowStockOnly = inventoryLowStockFilter,
+                    initialFilterMode = inventoryFilterMode,
                     externalNewProductCode = externalNewProductCode,
                     onClearExternalNewProductCode = { externalNewProductCode = null },
                     scannedProduct = scannedInventoryProduct,
@@ -446,6 +451,7 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
                     onSaveAvailableInventoryPdf = viewModel::saveAvailableInventoryPdfToUri,
                     onShareAvailableInventoryPdf = viewModel::shareAvailableInventoryPdf,
                     onPrintAvailableInventoryPdf = viewModel::printAvailableInventoryPdf,
+                    onSetProductActive = viewModel::setProductActive,
                     onMessage = viewModel::notifyMessage,
                   )
                 }

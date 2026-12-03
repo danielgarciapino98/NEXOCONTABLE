@@ -1451,16 +1451,17 @@ class PdfGenerator(private val context: Context) {
     if (lowStockJson != null && lowStockJson.length() > 0) {
       val lowRows = (0 until lowStockJson.length()).mapNotNull { idx ->
         val o = lowStockJson.optJSONObject(idx) ?: return@mapNotNull null
+        val st = o.optDouble("stock", 0.0)
         listOf(
           o.optString("code", ""),
-          o.optString("name", ""),
-          Formatters.formatQuantity(o.optDouble("stock", 0.0)),
+          o.optString("name", "") + if (st <= 0.0) " (Agotado)" else "",
+          Formatters.formatQuantity(st),
           Formatters.formatQuantity(o.optDouble("minStock", 0.0)),
         )
       }
       if (lowRows.isNotEmpty()) {
         drawStyledTable(
-          sectionTitle = "Productos con Stock Bajo al Cierre",
+          sectionTitle = "Productos con Stock Bajo Nuevo al Cierre",
           columns = listOf("Código", "Producto", "Stock", "Mínimo"),
           weights = listOf(1.0f, 2.2f, 0.9f, 0.9f),
           rows = lowRows,
