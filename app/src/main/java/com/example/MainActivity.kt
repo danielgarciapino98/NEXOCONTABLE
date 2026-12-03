@@ -52,6 +52,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -119,6 +120,9 @@ class MainActivity : ComponentActivity() {
       permissions += Manifest.permission.BLUETOOTH
       permissions += Manifest.permission.BLUETOOTH_ADMIN
       permissions += Manifest.permission.ACCESS_FINE_LOCATION
+    }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+      permissions += Manifest.permission.POST_NOTIFICATIONS
     }
     val missing = permissions.filter {
       androidx.core.content.ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
@@ -260,8 +264,17 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
         val backStackEntry by navController.currentBackStackEntryAsState()
         val currentDestination = backStackEntry?.destination
         val isAuditsRoute = currentDestination?.route == NexoRoutes.AUDITS
+        val appContext = LocalContext.current
         LaunchedEffect(currentDestination?.route) {
           viewModel.setCurrentRoute(currentDestination?.route ?: NexoRoutes.DASHBOARD)
+        }
+        LaunchedEffect(
+          state.products,
+          state.licenseStatus,
+          state.systemNotificationsEnabled,
+          state.alertPrefsState,
+        ) {
+          viewModel.syncSystemNotifications(appContext)
         }
 
         var inventoryFilterMode by remember { mutableStateOf(InventoryFilterMode.ALL) }
@@ -381,6 +394,12 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
                       managementSubTab = 1
                       navigateSingleTop(NexoRoutes.MANAGEMENT)
                     },
+                    onMarkAlertsSeen = viewModel::markDashboardAlertsSeen,
+                    onDismissLicenseAlert = viewModel::dismissLicenseAlert,
+                    onDismissOutOfStockAlert = viewModel::dismissOutOfStockAlert,
+                    onDismissLowStockAlert = viewModel::dismissLowStockAlert,
+                    onDismissAllAlerts = viewModel::dismissAllDashboardAlerts,
+                    onEnableSystemNotifications = viewModel::setSystemNotificationsEnabled,
                     onLogout = {
                       readOnlyBypassExpiredGate = false
                       viewModel.logout()
@@ -530,6 +549,8 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
                     onSelectPrinterPaperWidthMm = viewModel::setPrinterPaperWidthMm,
                     onSelectPrinterEncoding = viewModel::setPrinterEncoding,
                     onPrintTestTicket = viewModel::printTestTicket,
+                    systemNotificationsEnabled = state.systemNotificationsEnabled,
+                    onToggleSystemNotifications = viewModel::setSystemNotificationsEnabled,
                     onSaveSettings = viewModel::updateBusinessSettings,
                     onChangePassword = viewModel::changePassword,
                     onVerifyAdminPassword = viewModel::verifyAdminPassword,

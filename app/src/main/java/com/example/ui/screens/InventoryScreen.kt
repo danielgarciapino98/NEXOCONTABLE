@@ -82,6 +82,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.example.core.Formatters
 import com.example.core.ProductMetadataCodec
@@ -90,6 +91,7 @@ import com.example.data.local.MovementType
 import com.example.data.local.ProductEntity
 import com.example.data.repository.NexoRepository
 import com.example.ui.NexoAppState
+import com.example.ui.components.AutoShrinkSingleLineText
 import com.example.ui.components.BarcodeScannerDialog
 import com.example.ui.components.ClearTextButton
 import com.example.ui.components.EmptyStateCard
@@ -143,6 +145,7 @@ fun InventoryScreen(
     allowNegativeAuthorized: Boolean,
     unitCostCents: Long?,
     timestamp: Long?,
+    newSalePriceCents: Long?,
     onDone: () -> Unit,
   ) -> Unit,
   onVerifyAdminPassword: suspend (String) -> Boolean,
@@ -221,7 +224,7 @@ fun InventoryScreen(
   }
 
   val mergedCategoryNames = remember(state.savedCategories, state.products) {
-    (listOf("General") + state.savedCategories + state.products.map { it.category })
+    (state.savedCategories + state.products.map { it.category })
       .map { it.trim() }
       .filter { it.isNotEmpty() }
       .distinctBy { it.lowercase() }
@@ -231,8 +234,20 @@ fun InventoryScreen(
       )
   }
 
-  val categories = remember(mergedCategoryNames) {
-    listOf("Todas") + mergedCategoryNames
+  val categories = remember(mergedCategoryNames, state.products) {
+    val nonGeneral = mergedCategoryNames.filterNot { it.equals("General", ignoreCase = true) }
+    val hasGeneralProducts = state.products.any { it.category.equals("General", ignoreCase = true) }
+    val visible = when {
+      nonGeneral.isEmpty() -> emptyList()
+      hasGeneralProducts -> mergedCategoryNames
+      else -> nonGeneral
+    }
+    listOf("Todas") + visible
+  }
+  LaunchedEffect(categories) {
+    if (selectedCategory !in categories) {
+      selectedCategory = "Todas"
+    }
   }
 
   val filteredProducts = remember(state.products, state.archivedProducts, searchQuery, selectedCategory, filterMode) {
@@ -312,32 +327,40 @@ fun InventoryScreen(
                 modifier = Modifier
                   .fillMaxWidth()
                   .padding(14.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
               ) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                   Text(
                     text = "Valor del Inventario (Costo)",
                     style = MaterialTheme.typography.labelSmall,
                     color = Color(0xFFCBD5E1),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                   )
-                  Text(
+                  AutoShrinkSingleLineText(
                     text = Formatters.formatMoney(totalCostValue, sym),
                     style = MaterialTheme.typography.titleLarge,
                     color = Color.White,
                     fontWeight = FontWeight.Bold,
+                    minFontSize = 11.sp,
                   )
                 }
-                Column(horizontalAlignment = Alignment.End) {
+                Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.End) {
                   Text(
                     text = "Valor Potencial Venta",
                     style = MaterialTheme.typography.labelSmall,
                     color = Color(0xFFCBD5E1),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                   )
-                  Text(
+                  AutoShrinkSingleLineText(
                     text = Formatters.formatMoney(totalSaleValue, sym),
                     style = MaterialTheme.typography.titleMedium,
                     color = nexo.profitContainer,
                     fontWeight = FontWeight.Bold,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                    minFontSize = 11.sp,
                   )
                 }
               }
@@ -367,67 +390,78 @@ fun InventoryScreen(
           }
 
           item {
-            Row(
-              modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-              horizontalArrangement = Arrangement.spacedBy(8.dp),
-              verticalAlignment = Alignment.CenterVertically,
-            ) {
-              if (canWrite) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+              Row(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                if (canWrite) {
+                  FilterChip(
+                    selected = showCategoriesDialog,
+                    onClick = { showCategoriesDialog = true },
+                    leadingIcon = { Icon(Icons.Outlined.Category, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    label = { Text("Categorías", maxLines = 1, softWrap = false) },
+                    modifier = Modifier.testTag("inventory_manage_categories_button"),
+                  )
+                }
                 FilterChip(
-                  selected = showCategoriesDialog,
-                  onClick = { showCategoriesDialog = true },
-                  leadingIcon = { Icon(Icons.Outlined.Category, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                  label = { Text("Categorías") },
-                  modifier = Modifier.testTag("inventory_manage_categories_button"),
-                )
-              }
-              FilterChip(
-                selected = filterMode == InventoryFilterMode.OUT_OF_STOCK,
-                onClick = {
-                  filterMode = if (filterMode == InventoryFilterMode.OUT_OF_STOCK) {
-                    InventoryFilterMode.ALL
-                  } else {
-                    InventoryFilterMode.OUT_OF_STOCK
-                  }
-                },
-                label = { Text("Agotados ($outOfStockCount)") },
-                modifier = Modifier.testTag("inventory_filter_out_of_stock"),
-              )
-              FilterChip(
-                selected = filterMode == InventoryFilterMode.LOW_STOCK,
-                onClick = {
-                  filterMode = if (filterMode == InventoryFilterMode.LOW_STOCK) {
-                    InventoryFilterMode.ALL
-                  } else {
-                    InventoryFilterMode.LOW_STOCK
-                  }
-                },
-                label = { Text("Poco inventario ($lowStockCount)") },
-                modifier = Modifier.testTag("inventory_filter_low_stock"),
-              )
-              if (state.archivedProducts.isNotEmpty() || filterMode == InventoryFilterMode.ARCHIVED) {
-                FilterChip(
-                  selected = filterMode == InventoryFilterMode.ARCHIVED,
+                  selected = filterMode == InventoryFilterMode.OUT_OF_STOCK,
                   onClick = {
-                    filterMode = if (filterMode == InventoryFilterMode.ARCHIVED) {
+                    filterMode = if (filterMode == InventoryFilterMode.OUT_OF_STOCK) {
                       InventoryFilterMode.ALL
                     } else {
-                      InventoryFilterMode.ARCHIVED
+                      InventoryFilterMode.OUT_OF_STOCK
                     }
                   },
-                  leadingIcon = { Icon(Icons.Outlined.Archive, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                  label = { Text("Archivados (${state.archivedProducts.size})") },
-                  modifier = Modifier.testTag("inventory_filter_archived"),
+                  label = { Text("Agotados ($outOfStockCount)", maxLines = 1, softWrap = false) },
+                  modifier = Modifier.testTag("inventory_filter_out_of_stock"),
                 )
-              }
-              categories.forEach { cat ->
                 FilterChip(
-                  selected = selectedCategory == cat,
-                  onClick = { selectedCategory = cat },
-                  label = { Text(cat) },
+                  selected = filterMode == InventoryFilterMode.LOW_STOCK,
+                  onClick = {
+                    filterMode = if (filterMode == InventoryFilterMode.LOW_STOCK) {
+                      InventoryFilterMode.ALL
+                    } else {
+                      InventoryFilterMode.LOW_STOCK
+                    }
+                  },
+                  label = { Text("Poco inventario ($lowStockCount)", maxLines = 1, softWrap = false) },
+                  modifier = Modifier.testTag("inventory_filter_low_stock"),
                 )
+                if (state.archivedProducts.isNotEmpty() || filterMode == InventoryFilterMode.ARCHIVED) {
+                  FilterChip(
+                    selected = filterMode == InventoryFilterMode.ARCHIVED,
+                    onClick = {
+                      filterMode = if (filterMode == InventoryFilterMode.ARCHIVED) {
+                        InventoryFilterMode.ALL
+                      } else {
+                        InventoryFilterMode.ARCHIVED
+                      }
+                    },
+                    leadingIcon = { Icon(Icons.Outlined.Archive, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    label = { Text("Archivados (${state.archivedProducts.size})", maxLines = 1, softWrap = false) },
+                    modifier = Modifier.testTag("inventory_filter_archived"),
+                  )
+                }
+              }
+              Row(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                categories.forEach { cat ->
+                  FilterChip(
+                    selected = selectedCategory == cat,
+                    onClick = { selectedCategory = cat },
+                    label = { Text(cat, maxLines = 1, softWrap = false) },
+                    modifier = Modifier.testTag("inventory_category_chip_$cat"),
+                  )
+                }
               }
             }
           }
@@ -759,10 +793,11 @@ fun InventoryScreen(
   movementTargetProduct?.let { target ->
     InventoryMovementDialog(
       product = target,
+      currencySymbol = sym,
       isBusy = isBusy,
       onDismiss = { movementTargetProduct = null },
-      onConfirm = { type, qty, reason, allowNeg, cost, dateMs ->
-        onRecordMovement(target.id, type, qty, reason, allowNeg, cost, dateMs) {
+      onConfirm = { type, qty, reason, allowNeg, cost, dateMs, newSalePriceCents ->
+        onRecordMovement(target.id, type, qty, reason, allowNeg, cost, dateMs, newSalePriceCents) {
           movementTargetProduct = null
         }
       },

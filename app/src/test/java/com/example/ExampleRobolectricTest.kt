@@ -19,6 +19,7 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -419,6 +420,101 @@ class ExampleRobolectricTest {
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithText("Leche Agotada").assertIsDisplayed()
   }
+
+  @Test
+  fun `alert badge clears on view, individual and bulk dismiss work, Inventory avoids duplicate General chip, and Finance opens expense history`() {
+    val app = ApplicationProvider.getApplicationContext<NexoApplication>()
+    runBlocking {
+      app.container.repository.setupBusinessAndAdmin(
+        businessName = "Tienda Completa Largo Nombre",
+        ownerName = "Laura",
+        username = "admin",
+        password = "1234",
+        currencyCode = "CUP",
+        currencySymbol = "CUP ",
+        initialCashCents = 0L,
+      ).getOrThrow()
+      app.container.repository.savedCategoriesFlow.first().forEach { cat ->
+        app.container.repository.removeCategory(cat).getOrThrow()
+      }
+      app.container.repository.login("admin", "1234").getOrThrow()
+      app.container.repository.openShift(0L, "Turno inicial", "admin").getOrThrow()
+      app.container.repository.saveProduct(null, "GEN-0", "Sal Refinada", "", "General", 100L, 130L, 0.0, 2.0, performedBy = "admin").getOrThrow()
+      app.container.repository.saveProduct(null, "GEN-1", "Azúcar Parda", "", "General", 100L, 130L, 1.0, 3.0, performedBy = "admin").getOrThrow()
+      app.container.repository.recordExpense(
+        com.example.data.local.ExpenseCategory.ELECTRICITY,
+        "Pago electricidad",
+        2_500L,
+        System.currentTimeMillis(),
+        com.example.data.local.PaymentMethod.CASH,
+        "",
+        "admin",
+      ).getOrThrow()
+    }
+
+    val viewModel = com.example.ui.NexoViewModel(
+      repository = app.container.repository,
+      backupManager = app.container.backupManager,
+      pdfGenerator = app.container.pdfGenerator,
+      imageStore = app.container.imageStore,
+    )
+
+    composeTestRule.setContent {
+      com.example.ui.theme.NexoContableTheme {
+        NexoContableRoot(viewModel = viewModel)
+      }
+    }
+
+    composeTestRule.waitUntil(timeoutMillis = 10_000) {
+      composeTestRule.onAllNodesWithTag("dashboard_alerts_badge", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+    }
+    composeTestRule.onNodeWithTag("dashboard_license_pill").assertIsDisplayed()
+
+    // Opening bell marks alerts as seen and clears badge upon closing
+    composeTestRule.onNodeWithTag("dashboard_alerts_bell").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("dashboard_alerts_dialog").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("alert_item_out_of_stock").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("alert_item_low_stock").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Cerrar").performClick()
+    composeTestRule.waitUntil(timeoutMillis = 5_000) {
+      composeTestRule.onAllNodesWithTag("dashboard_alerts_badge", useUnmergedTree = true).fetchSemanticsNodes().isEmpty()
+    }
+
+    // Reopen bell -> dismiss one alert, then clear all
+    composeTestRule.onNodeWithTag("dashboard_alerts_bell").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("alert_dismiss_out_of_stock").performClick()
+    composeTestRule.waitUntil(timeoutMillis = 5_000) {
+      composeTestRule.onAllNodesWithTag("alert_item_out_of_stock").fetchSemanticsNodes().isEmpty()
+    }
+    composeTestRule.onNodeWithTag("alert_item_low_stock").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("alert_dismiss_all_button").performClick()
+    composeTestRule.waitUntil(timeoutMillis = 5_000) {
+      composeTestRule.onAllNodesWithText("Todo en orden", substring = true).fetchSemanticsNodes().isNotEmpty()
+    }
+    composeTestRule.onNodeWithText("Cerrar").performClick()
+    composeTestRule.waitForIdle()
+
+    // Inventory must show "Todas" without redundant "General" chip when no custom categories exist
+    composeTestRule.onNodeWithTag("nav_inventory").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("inventory_category_chip_Todas").assertIsDisplayed()
+    assertTrue(composeTestRule.onAllNodesWithTag("inventory_category_chip_General").fetchSemanticsNodes().isEmpty())
+
+    // Finance -> "Ver todos" opens full ExpenseHistoryDialog
+    composeTestRule.onNodeWithTag("nav_finance").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("finance_unified_list")
+      .performScrollToNode(hasTestTag("finance_expense_history_button"))
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("finance_expense_history_button").performClick()
+    composeTestRule.waitUntil(timeoutMillis = 5_000) {
+      composeTestRule.onAllNodesWithText("Historial de Gastos").fetchSemanticsNodes().isNotEmpty()
+    }
+    composeTestRule.onNodeWithText("Pago electricidad").assertIsDisplayed()
+  }
 }
+
 
 

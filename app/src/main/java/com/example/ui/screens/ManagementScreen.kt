@@ -34,6 +34,7 @@ import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Shield
@@ -54,6 +55,7 @@ import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.ScrollableTabRow
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
@@ -115,6 +117,8 @@ fun ManagementScreen(
   onSelectPrinterPaperWidthMm: (Int) -> Unit = {},
   onSelectPrinterEncoding: (PrinterTextEncoding) -> Unit = {},
   onPrintTestTicket: () -> Unit,
+  systemNotificationsEnabled: Boolean = true,
+  onToggleSystemNotifications: (Boolean, Context) -> Unit = { _, _ -> },
   onSaveSettings: (
     businessName: String,
     ownerName: String,
@@ -183,6 +187,8 @@ fun ManagementScreen(
         onSelectPrinterPaperWidthMm = onSelectPrinterPaperWidthMm,
         onSelectPrinterEncoding = onSelectPrinterEncoding,
         onPrintTestTicket = onPrintTestTicket,
+        systemNotificationsEnabled = systemNotificationsEnabled,
+        onToggleSystemNotifications = onToggleSystemNotifications,
         onSaveSettings = onSaveSettings,
         onChangePassword = onChangePassword,
         onLogout = onLogout,
@@ -592,6 +598,8 @@ private fun SettingsTab(
   onSelectPrinterPaperWidthMm: (Int) -> Unit,
   onSelectPrinterEncoding: (PrinterTextEncoding) -> Unit,
   onPrintTestTicket: () -> Unit,
+  systemNotificationsEnabled: Boolean,
+  onToggleSystemNotifications: (Boolean, Context) -> Unit,
   onSaveSettings: (String, String, String, String, String, String, String, String) -> Unit,
   onChangePassword: (String, String, () -> Unit) -> Unit,
   onLogout: () -> Unit,
@@ -600,6 +608,17 @@ private fun SettingsTab(
   val config = state.config ?: return
   val context = LocalContext.current
   val btPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+  var hasNotifPermission by remember {
+    mutableStateOf(com.example.core.NexoNotificationHelper.hasPermission(context))
+  }
+  val notifPermissionLauncher = rememberLauncherForActivityResult(
+    ActivityResultContracts.RequestPermission(),
+  ) { granted ->
+    hasNotifPermission = granted
+    if (granted) {
+      onToggleSystemNotifications(true, context)
+    }
+  }
 
   fun bondedPrinters(): List<Pair<String, String>> {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
@@ -838,6 +857,61 @@ private fun SettingsTab(
             Icon(Icons.AutoMirrored.Outlined.Logout, contentDescription = null, tint = nexo.loss)
             Spacer(Modifier.width(8.dp))
             Text("Cerrar sesión", color = nexo.loss)
+          }
+        }
+      }
+    }
+
+    item {
+      Card(
+        shape = MaterialTheme.shapes.medium,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, nexo.cardBorder),
+      ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+          ) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+              Icon(Icons.Outlined.Notifications, contentDescription = null, tint = nexo.mediumBlue)
+              Spacer(Modifier.width(8.dp))
+              Column {
+                Text("Notificaciones del sistema", style = MaterialTheme.typography.titleMedium)
+                Text(
+                  text = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasNotifPermission) {
+                    "Requiere permiso de notificaciones de Android"
+                  } else if (systemNotificationsEnabled) {
+                    "Avisos activos para licencia y stock 0 / bajo"
+                  } else {
+                    "Avisos en la barra del teléfono desactivados"
+                  },
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+            }
+            Spacer(Modifier.width(8.dp))
+            Switch(
+              checked = systemNotificationsEnabled && hasNotifPermission,
+              onCheckedChange = { checked ->
+                if (checked && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasNotifPermission) {
+                  notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                } else {
+                  onToggleSystemNotifications(checked, context)
+                }
+              },
+              modifier = Modifier.testTag("settings_notifications_switch"),
+            )
+          }
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasNotifPermission) {
+            OutlinedButton(
+              onClick = { notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) },
+              modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("settings_notifications_permission_btn"),
+            ) {
+              Text("Conceder permiso de notificaciones")
+            }
           }
         }
       }

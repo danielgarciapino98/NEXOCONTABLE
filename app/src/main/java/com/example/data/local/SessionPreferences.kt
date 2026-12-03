@@ -1,6 +1,7 @@
 package com.example.data.local
 
 import android.content.Context
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
@@ -28,6 +29,18 @@ enum class PrinterTextEncoding(val key: String, val label: String, val escTCode:
   }
 }
 
+data class AlertPrefsState(
+  val seenOutOfStockIds: Set<Long> = emptySet(),
+  val dismissedOutOfStockIds: Set<Long> = emptySet(),
+  val seenLowStockAlertIds: Set<Long> = emptySet(),
+  val dismissedLowStockAlertIds: Set<Long> = emptySet(),
+  val seenLicenseTier: String? = null,
+  val dismissedLicenseTier: String? = null,
+  val notifiedOutOfStockIds: Set<Long> = emptySet(),
+  val notifiedLowStockIds: Set<Long> = emptySet(),
+  val notifiedLicenseTier: String? = null,
+)
+
 class SessionPreferences(private val context: Context) {
   private val keyLoggedInUser = stringPreferencesKey("logged_in_username")
   private val keyInstallationId = stringPreferencesKey("installation_id")
@@ -37,9 +50,136 @@ class SessionPreferences(private val context: Context) {
   private val keyPrinterEncoding = stringPreferencesKey("printer_text_encoding")
   private val keySavedCategories = stringSetPreferencesKey("saved_product_categories")
   private val keyAlertedLowStockIds = stringSetPreferencesKey("alerted_low_stock_product_ids")
+  private val keySystemNotificationsEnabled = booleanPreferencesKey("system_notifications_enabled")
+  private val keyNotificationPermRequested = booleanPreferencesKey("notification_permission_requested")
+  private val keySeenOutIds = stringSetPreferencesKey("seen_out_of_stock_ids")
+  private val keyDismissedOutIds = stringSetPreferencesKey("dismissed_out_of_stock_ids")
+  private val keySeenLowIds = stringSetPreferencesKey("seen_low_stock_alert_ids")
+  private val keyDismissedLowIds = stringSetPreferencesKey("dismissed_low_stock_alert_ids")
+  private val keySeenLicTier = stringPreferencesKey("seen_license_alert_tier")
+  private val keyDismissedLicTier = stringPreferencesKey("dismissed_license_alert_tier")
+  private val keyNotifiedOutIds = stringSetPreferencesKey("notified_out_of_stock_ids")
+  private val keyNotifiedLowIds = stringSetPreferencesKey("notified_low_stock_ids")
+  private val keyNotifiedLicTier = stringPreferencesKey("notified_license_alert_tier")
 
   val alertedLowStockProductIds: Flow<Set<Long>> = context.nexoDataStore.data.map { prefs ->
     prefs[keyAlertedLowStockIds].orEmpty().mapNotNull { it.toLongOrNull() }.toSet()
+  }
+
+  val systemNotificationsEnabled: Flow<Boolean> = context.nexoDataStore.data.map { prefs ->
+    prefs[keySystemNotificationsEnabled] ?: true
+  }
+
+  val notificationPermissionRequested: Flow<Boolean> = context.nexoDataStore.data.map { prefs ->
+    prefs[keyNotificationPermRequested] ?: false
+  }
+
+  val alertPrefsState: Flow<AlertPrefsState> = context.nexoDataStore.data.map { prefs ->
+    AlertPrefsState(
+      seenOutOfStockIds = prefs[keySeenOutIds].orEmpty().mapNotNull { it.toLongOrNull() }.toSet(),
+      dismissedOutOfStockIds = prefs[keyDismissedOutIds].orEmpty().mapNotNull { it.toLongOrNull() }.toSet(),
+      seenLowStockAlertIds = prefs[keySeenLowIds].orEmpty().mapNotNull { it.toLongOrNull() }.toSet(),
+      dismissedLowStockAlertIds = prefs[keyDismissedLowIds].orEmpty().mapNotNull { it.toLongOrNull() }.toSet(),
+      seenLicenseTier = prefs[keySeenLicTier]?.takeIf { it.isNotBlank() },
+      dismissedLicenseTier = prefs[keyDismissedLicTier]?.takeIf { it.isNotBlank() },
+      notifiedOutOfStockIds = prefs[keyNotifiedOutIds].orEmpty().mapNotNull { it.toLongOrNull() }.toSet(),
+      notifiedLowStockIds = prefs[keyNotifiedLowIds].orEmpty().mapNotNull { it.toLongOrNull() }.toSet(),
+      notifiedLicenseTier = prefs[keyNotifiedLicTier]?.takeIf { it.isNotBlank() },
+    )
+  }
+
+  suspend fun setSystemNotificationsEnabled(enabled: Boolean) {
+    context.nexoDataStore.edit { prefs ->
+      prefs[keySystemNotificationsEnabled] = enabled
+    }
+  }
+
+  suspend fun setNotificationPermissionRequested() {
+    context.nexoDataStore.edit { prefs ->
+      prefs[keyNotificationPermRequested] = true
+    }
+  }
+
+  suspend fun markAlertsSeen(outIds: Set<Long>, lowIds: Set<Long>, licenseTier: String?) {
+    context.nexoDataStore.edit { prefs ->
+      prefs[keySeenOutIds] = (prefs[keySeenOutIds].orEmpty() + outIds.map { it.toString() }).toSet()
+      prefs[keySeenLowIds] = (prefs[keySeenLowIds].orEmpty() + lowIds.map { it.toString() }).toSet()
+      if (!licenseTier.isNullOrBlank()) {
+        prefs[keySeenLicTier] = licenseTier
+      }
+    }
+  }
+
+  suspend fun dismissOutOfStockAlerts(outIds: Set<Long>) {
+    context.nexoDataStore.edit { prefs ->
+      val strs = outIds.map { it.toString() }.toSet()
+      prefs[keySeenOutIds] = (prefs[keySeenOutIds].orEmpty() + strs).toSet()
+      prefs[keyDismissedOutIds] = (prefs[keyDismissedOutIds].orEmpty() + strs).toSet()
+    }
+  }
+
+  suspend fun dismissLowStockAlerts(lowIds: Set<Long>) {
+    context.nexoDataStore.edit { prefs ->
+      val strs = lowIds.map { it.toString() }.toSet()
+      prefs[keySeenLowIds] = (prefs[keySeenLowIds].orEmpty() + strs).toSet()
+      prefs[keyDismissedLowIds] = (prefs[keyDismissedLowIds].orEmpty() + strs).toSet()
+    }
+  }
+
+  suspend fun dismissLicenseAlert(licenseTier: String) {
+    context.nexoDataStore.edit { prefs ->
+      prefs[keySeenLicTier] = licenseTier
+      prefs[keyDismissedLicTier] = licenseTier
+    }
+  }
+
+  suspend fun dismissAllAlerts(outIds: Set<Long>, lowIds: Set<Long>, licenseTier: String?) {
+    context.nexoDataStore.edit { prefs ->
+      val outStrs = outIds.map { it.toString() }.toSet()
+      val lowStrs = lowIds.map { it.toString() }.toSet()
+      prefs[keySeenOutIds] = (prefs[keySeenOutIds].orEmpty() + outStrs).toSet()
+      prefs[keyDismissedOutIds] = (prefs[keyDismissedOutIds].orEmpty() + outStrs).toSet()
+      prefs[keySeenLowIds] = (prefs[keySeenLowIds].orEmpty() + lowStrs).toSet()
+      prefs[keyDismissedLowIds] = (prefs[keyDismissedLowIds].orEmpty() + lowStrs).toSet()
+      if (!licenseTier.isNullOrBlank()) {
+        prefs[keySeenLicTier] = licenseTier
+        prefs[keyDismissedLicTier] = licenseTier
+      }
+    }
+  }
+
+  suspend fun updateNotifiedAlertSnapshot(outIds: Set<Long>, lowIds: Set<Long>, licenseTier: String?) {
+    context.nexoDataStore.edit { prefs ->
+      prefs[keyNotifiedOutIds] = outIds.map { it.toString() }.toSet()
+      prefs[keyNotifiedLowIds] = lowIds.map { it.toString() }.toSet()
+      if (licenseTier.isNullOrBlank()) {
+        prefs.remove(keyNotifiedLicTier)
+      } else {
+        prefs[keyNotifiedLicTier] = licenseTier
+      }
+    }
+  }
+
+  suspend fun pruneRecoveredAlertStates(
+    activeOutIds: Set<Long>,
+    activeLowIds: Set<Long>,
+    activeLicenseTier: String?,
+  ) {
+    val activeOutStr = activeOutIds.map { it.toString() }.toSet()
+    val activeLowStr = activeLowIds.map { it.toString() }.toSet()
+    context.nexoDataStore.edit { prefs ->
+      prefs[keySeenOutIds] = prefs[keySeenOutIds].orEmpty().intersect(activeOutStr)
+      prefs[keyDismissedOutIds] = prefs[keyDismissedOutIds].orEmpty().intersect(activeOutStr)
+      prefs[keyNotifiedOutIds] = prefs[keyNotifiedOutIds].orEmpty().intersect(activeOutStr)
+      prefs[keySeenLowIds] = prefs[keySeenLowIds].orEmpty().intersect(activeLowStr)
+      prefs[keyDismissedLowIds] = prefs[keyDismissedLowIds].orEmpty().intersect(activeLowStr)
+      prefs[keyNotifiedLowIds] = prefs[keyNotifiedLowIds].orEmpty().intersect(activeLowStr)
+      if (activeLicenseTier == null) {
+        prefs.remove(keySeenLicTier)
+        prefs.remove(keyDismissedLicTier)
+        prefs.remove(keyNotifiedLicTier)
+      }
+    }
   }
 
   suspend fun getAlertedLowStockProductIds(): Set<Long> = alertedLowStockProductIds.first()
@@ -64,7 +204,7 @@ class SessionPreferences(private val context: Context) {
 
   val savedCategories: Flow<List<String>> = context.nexoDataStore.data.map { prefs ->
     val raw = prefs[keySavedCategories].orEmpty()
-    (raw + "General")
+    raw
       .map { it.trim() }
       .filter { it.isNotEmpty() }
       .distinctBy { it.lowercase() }

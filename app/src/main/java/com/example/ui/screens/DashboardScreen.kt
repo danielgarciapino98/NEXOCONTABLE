@@ -1,5 +1,10 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.content.Context
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -13,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -24,10 +30,13 @@ import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
 import androidx.compose.material.icons.automirrored.outlined.TrendingUp
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.PointOfSale
 import androidx.compose.material.icons.outlined.ShoppingBag
+import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
@@ -59,6 +68,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -67,6 +77,7 @@ import androidx.compose.ui.unit.dp
 import com.example.core.DashboardPeriod
 import com.example.core.Formatters
 import com.example.core.LicenseStatus
+import com.example.core.NexoNotificationHelper
 import com.example.core.TicketPrinter
 import com.example.data.local.CashMovementType
 import com.example.data.local.PaymentMethod
@@ -75,6 +86,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import com.example.ui.AuthGateState
 import com.example.ui.NexoAppState
+import com.example.ui.NexoViewModel
 import com.example.ui.components.AutoShrinkSingleLineText
 import com.example.ui.components.BarChartDatum
 import com.example.ui.components.DonutSegment
@@ -112,14 +124,30 @@ fun DashboardScreen(
   onNavigateToReports: () -> Unit,
   onNavigateToLicense: () -> Unit,
   onLogout: () -> Unit,
+  onMarkAlertsSeen: (Set<Long>, Set<Long>, String?) -> Unit = { _, _, _ -> },
+  onDismissLicenseAlert: (String, Context) -> Unit = { _, _ -> },
+  onDismissOutOfStockAlert: (Set<Long>, Context) -> Unit = { _, _ -> },
+  onDismissLowStockAlert: (Set<Long>, Context) -> Unit = { _, _ -> },
+  onDismissAllAlerts: (Set<Long>, Set<Long>, String?, Context) -> Unit = { _, _, _, _ -> },
+  onEnableSystemNotifications: (Boolean, Context) -> Unit = { _, _ -> },
 ) {
   val nexo = LocalNexoColors.current
+  val context = LocalContext.current
   val config = state.config ?: return
   val sym = config.currencySymbol
   val df = config.dateFormatPattern
   val activeUser = (state.authState as? AuthGateState.Authenticated)?.username ?: config.ownerName
   var showOpenShift by remember { mutableStateOf(false) }
   var showAlertsDialog by remember { mutableStateOf(false) }
+  var notifPermissionTick by remember { mutableStateOf(0) }
+  val notifPermissionLauncher = rememberLauncherForActivityResult(
+    ActivityResultContracts.RequestPermission(),
+  ) { granted ->
+    notifPermissionTick++
+    if (granted) {
+      onEnableSystemNotifications(true, context)
+    }
+  }
 
   val (fromMs, toMs) = remember(period) { Formatters.rangeForPeriod(period) }
 
@@ -164,6 +192,7 @@ fun DashboardScreen(
   val outOfStockProducts = productSnapshot.first
   val lowStockOnlyProducts = productSnapshot.second
   val inventoryCostTotal = productSnapshot.third
+  val activeLicenseTier = NexoViewModel.activeLicenseAlertTier(state.licenseStatus)
   val licenseAlert: Pair<String, String>? = when (val lic = state.licenseStatus) {
     is LicenseStatus.Expired -> "Licencia vencida" to "El sistema está en modo solo lectura. Activa una licencia para continuar operando."
     is LicenseStatus.Trial -> if (lic.daysRemaining <= 5) {
@@ -173,9 +202,28 @@ fun DashboardScreen(
       "Licencia por vencer" to "Tu licencia vence en ${lic.daysRemaining} días. Renuévala a tiempo."
     } else null
   }
-  val alertCount = (if (licenseAlert != null) 1 else 0) +
-    (if (outOfStockProducts.isNotEmpty()) 1 else 0) +
-    (if (lowStockOnlyProducts.isNotEmpty()) 1 else 0)
+  val activeOutIds = remember(outOfStockProducts) { outOfStockProducts.map { it.id }.toSet() }
+  val activeLowIds = remember(lowStockOnlyProducts) { lowStockOnlyProducts.map { it.id }.toSet() }
+  val alertPrefs = state.alertPrefsState
+  val visibleOutProducts = remember(outOfStockProducts, alertPrefs.dismissedOutOfStockIds) {
+    outOfStockProducts.filter { it.id !in alertPrefs.dismissedOutOfStockIds }
+  }
+  val visibleLowProducts = remember(lowStockOnlyProducts, alertPrefs.dismissedLowStockAlertIds) {
+    lowStockOnlyProducts.filter { it.id !in alertPrefs.dismissedLowStockAlertIds }
+  }
+  val showLicenseAlertCard = licenseAlert != null && alertPrefs.dismissedLicenseTier != activeLicenseTier
+  val showOutAlertCard = visibleOutProducts.isNotEmpty()
+  val showLowAlertCard = visibleLowProducts.isNotEmpty()
+  val visibleAlertCount = (if (showLicenseAlertCard) 1 else 0) +
+    (if (showOutAlertCard) 1 else 0) +
+    (if (showLowAlertCard) 1 else 0)
+  val unreadAlertCount = (
+    if (showLicenseAlertCard && activeLicenseTier != null && alertPrefs.seenLicenseTier != activeLicenseTier) 1 else 0
+    ) + (
+    if (showOutAlertCard && visibleOutProducts.any { it.id !in alertPrefs.seenOutOfStockIds }) 1 else 0
+    ) + (
+    if (showLowAlertCard && visibleLowProducts.any { it.id !in alertPrefs.seenLowStockAlertIds }) 1 else 0
+    )
 
   val expensePalette = listOf(
     nexo.loss,
@@ -257,90 +305,146 @@ fun DashboardScreen(
         color = nexo.navy,
         modifier = Modifier.fillMaxWidth(),
       ) {
-        Row(
+        Column(
           modifier = Modifier.padding(16.dp),
-          verticalAlignment = Alignment.CenterVertically,
+          verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-          NexoLogoImage(size = 46.dp)
-          Spacer(Modifier.width(12.dp))
-          Column(modifier = Modifier.weight(1f)) {
-            Text(
-              text = config.businessName,
-              style = MaterialTheme.typography.titleLarge,
-              color = Color.White,
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-              text = "Sesión: $activeUser • ${config.currencyCode}",
-              style = MaterialTheme.typography.bodySmall,
-              color = Color(0xFFCBD5E1),
-            )
-            Spacer(Modifier.height(4.dp))
-            when (val lic = state.licenseStatus) {
-              is LicenseStatus.Active -> StatusPill(
-                text = "Licencia activa (${lic.daysRemaining}d)",
-                color = Color(0xFF064E3B),
-                containerColor = nexo.profitContainer,
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            NexoLogoImage(size = 44.dp)
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+              AutoShrinkSingleLineText(
+                text = config.businessName,
+                style = MaterialTheme.typography.titleLarge,
+                color = Color.White,
+                fontWeight = FontWeight.Bold,
+                minFontSize = 14.sp,
               )
-              is LicenseStatus.Trial -> StatusPill(
-                text = "Evaluación (${lic.daysRemaining}d)",
-                color = Color(0xFF0D253F),
-                containerColor = Color(0xFFDBEAFE),
-              )
-              is LicenseStatus.Expired -> StatusPill(
-                text = "Licencia vencida",
-                color = nexo.loss,
-                containerColor = nexo.lossContainer,
+              Text(
+                text = "Sesión: $activeUser • ${config.currencyCode}",
+                style = MaterialTheme.typography.bodySmall,
+                color = Color(0xFFCBD5E1),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
               )
             }
-          }
-          IconButton(
-            onClick = { showAlertsDialog = true },
-            modifier = Modifier.testTag("dashboard_alerts_bell"),
-          ) {
-            BadgedBox(
-              badge = {
-                if (alertCount > 0) {
-                  Badge(
-                    containerColor = if (outOfStockProducts.isNotEmpty() || state.licenseStatus is LicenseStatus.Expired) {
-                      nexo.loss
-                    } else {
-                      nexo.warning
-                    },
-                    contentColor = Color.White,
-                  ) {
-                    Text(alertCount.toString())
-                  }
-                }
+            IconButton(
+              onClick = {
+                onMarkAlertsSeen(activeOutIds, activeLowIds, activeLicenseTier)
+                showAlertsDialog = true
               },
+              modifier = Modifier.testTag("dashboard_alerts_bell"),
+            ) {
+              BadgedBox(
+                badge = {
+                  if (unreadAlertCount > 0) {
+                    Badge(
+                      containerColor = if (visibleOutProducts.isNotEmpty() || state.licenseStatus is LicenseStatus.Expired) {
+                        nexo.loss
+                      } else {
+                        nexo.warning
+                      },
+                      contentColor = Color.White,
+                      modifier = Modifier.testTag("dashboard_alerts_badge"),
+                    ) {
+                      Text(unreadAlertCount.toString())
+                    }
+                  }
+                },
+              ) {
+                Icon(
+                  imageVector = Icons.Outlined.Notifications,
+                  contentDescription = if (unreadAlertCount > 0) {
+                    "Alertas importantes ($unreadAlertCount sin leer)"
+                  } else {
+                    "Alertas importantes"
+                  },
+                  tint = Color.White,
+                )
+              }
+            }
+            IconButton(
+              onClick = onNavigateToReports,
+              modifier = Modifier.testTag("dashboard_reports_button"),
             ) {
               Icon(
-                imageVector = Icons.Outlined.Notifications,
-                contentDescription = "Alertas importantes",
+                imageVector = Icons.AutoMirrored.Outlined.ReceiptLong,
+                contentDescription = "Informes y PDF",
+                tint = Color.White,
+              )
+            }
+            IconButton(
+              onClick = onLogout,
+              modifier = Modifier.testTag("dashboard_logout_button"),
+            ) {
+              Icon(
+                imageVector = Icons.AutoMirrored.Outlined.Logout,
+                contentDescription = "Cerrar sesión",
                 tint = Color.White,
               )
             }
           }
-          IconButton(
-            onClick = onNavigateToReports,
-            modifier = Modifier.testTag("dashboard_reports_button"),
-          ) {
-            Icon(
-              imageVector = Icons.AutoMirrored.Outlined.ReceiptLong,
-              contentDescription = "Informes y PDF",
-              tint = Color.White,
+
+          val (licText, licTextColor, licContainerColor) = when (val lic = state.licenseStatus) {
+            is LicenseStatus.Active -> Triple(
+              "Licencia activa (${lic.daysRemaining} días restantes)",
+              Color(0xFF064E3B),
+              nexo.profitContainer,
+            )
+            is LicenseStatus.Trial -> Triple(
+              "Evaluación local (${lic.daysRemaining} días restantes)",
+              Color(0xFF0D253F),
+              Color(0xFFDBEAFE),
+            )
+            is LicenseStatus.Expired -> Triple(
+              "Licencia vencida • Solo lectura",
+              nexo.loss,
+              nexo.lossContainer,
             )
           }
-          IconButton(
-            onClick = onLogout,
-            modifier = Modifier.testTag("dashboard_logout_button"),
+          Surface(
+            onClick = onNavigateToLicense,
+            shape = MaterialTheme.shapes.small,
+            color = licContainerColor,
+            modifier = Modifier.fillMaxWidth().testTag("dashboard_license_pill"),
           ) {
-            Icon(
-              imageVector = Icons.AutoMirrored.Outlined.Logout,
-              contentDescription = "Cerrar sesión",
-              tint = Color.White,
-            )
+            Row(
+              modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 7.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f),
+              ) {
+                Icon(
+                  imageVector = Icons.Outlined.VerifiedUser,
+                  contentDescription = null,
+                  tint = licTextColor,
+                  modifier = Modifier.size(16.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+                AutoShrinkSingleLineText(
+                  text = licText,
+                  style = MaterialTheme.typography.labelLarge,
+                  color = licTextColor,
+                  fontWeight = FontWeight.SemiBold,
+                  minFontSize = 11.sp,
+                )
+              }
+              Spacer(Modifier.width(8.dp))
+              Text(
+                text = "Gestionar",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+                color = licTextColor,
+                maxLines = 1,
+                softWrap = false,
+              )
+            }
           }
         }
       }
@@ -782,6 +886,9 @@ fun DashboardScreen(
   }
 
   if (showAlertsDialog) {
+    val hasSysNotifPerm = remember(notifPermissionTick) {
+      NexoNotificationHelper.hasPermission(context)
+    }
     AlertDialog(
       onDismissRequest = { showAlertsDialog = false },
       modifier = Modifier.testTag("dashboard_alerts_dialog"),
@@ -791,14 +898,14 @@ fun DashboardScreen(
           modifier = Modifier.verticalScroll(rememberScrollState()),
           verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-          if (alertCount == 0) {
+          if (visibleAlertCount == 0) {
             Text(
-              text = "Todo en orden. No hay alertas de licencia ni productos agotados o con stock bajo.",
+              text = "Todo en orden. No hay alertas pendientes por revisar.",
               style = MaterialTheme.typography.bodyMedium,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
           }
-          if (licenseAlert != null) {
+          if (showLicenseAlertCard && licenseAlert != null && activeLicenseTier != null) {
             Card(
               onClick = {
                 showAlertsDialog = false
@@ -808,14 +915,25 @@ fun DashboardScreen(
               border = BorderStroke(1.dp, nexo.loss.copy(alpha = 0.4f)),
               modifier = Modifier.fillMaxWidth().testTag("alert_item_license"),
             ) {
-              Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(licenseAlert.first, style = MaterialTheme.typography.titleSmall, color = nexo.loss, fontWeight = FontWeight.Bold)
-                Text(licenseAlert.second, style = MaterialTheme.typography.bodySmall)
-                Text("Toca para gestionar licencia", style = MaterialTheme.typography.labelSmall, color = nexo.mediumBlue)
+              Row(
+                modifier = Modifier.fillMaxWidth().padding(12.dp),
+                verticalAlignment = Alignment.Top,
+              ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                  Text(licenseAlert.first, style = MaterialTheme.typography.titleSmall, color = nexo.loss, fontWeight = FontWeight.Bold)
+                  Text(licenseAlert.second, style = MaterialTheme.typography.bodySmall)
+                  Text("Toca para gestionar licencia", style = MaterialTheme.typography.labelSmall, color = nexo.mediumBlue)
+                }
+                IconButton(
+                  onClick = { onDismissLicenseAlert(activeLicenseTier, context) },
+                  modifier = Modifier.size(36.dp).testTag("alert_dismiss_license"),
+                ) {
+                  Icon(Icons.Outlined.DeleteOutline, contentDescription = "Eliminar alerta de licencia", tint = nexo.loss, modifier = Modifier.size(18.dp))
+                }
               }
             }
           }
-          if (outOfStockProducts.isNotEmpty()) {
+          if (showOutAlertCard) {
             Card(
               onClick = {
                 showAlertsDialog = false
@@ -825,23 +943,34 @@ fun DashboardScreen(
               border = BorderStroke(1.dp, nexo.loss.copy(alpha = 0.4f)),
               modifier = Modifier.fillMaxWidth().testTag("alert_item_out_of_stock"),
             ) {
-              Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                  text = "${outOfStockProducts.size} productos agotados (stock 0)",
-                  style = MaterialTheme.typography.titleSmall,
-                  color = nexo.loss,
-                  fontWeight = FontWeight.Bold,
-                )
-                Text(
-                  text = outOfStockProducts.take(4).joinToString(", ") { it.name } +
-                    if (outOfStockProducts.size > 4) " y ${outOfStockProducts.size - 4} más" else "",
-                  style = MaterialTheme.typography.bodySmall,
-                )
-                Text("Toca para ver agotados en Inventario", style = MaterialTheme.typography.labelSmall, color = nexo.mediumBlue)
+              Row(
+                modifier = Modifier.fillMaxWidth().padding(12.dp),
+                verticalAlignment = Alignment.Top,
+              ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                  Text(
+                    text = "${visibleOutProducts.size} productos agotados (stock 0)",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = nexo.loss,
+                    fontWeight = FontWeight.Bold,
+                  )
+                  Text(
+                    text = visibleOutProducts.take(4).joinToString(", ") { it.name } +
+                      if (visibleOutProducts.size > 4) " y ${visibleOutProducts.size - 4} más" else "",
+                    style = MaterialTheme.typography.bodySmall,
+                  )
+                  Text("Toca para ver agotados en Inventario", style = MaterialTheme.typography.labelSmall, color = nexo.mediumBlue)
+                }
+                IconButton(
+                  onClick = { onDismissOutOfStockAlert(activeOutIds, context) },
+                  modifier = Modifier.size(36.dp).testTag("alert_dismiss_out_of_stock"),
+                ) {
+                  Icon(Icons.Outlined.DeleteOutline, contentDescription = "Eliminar alerta de agotados", tint = nexo.loss, modifier = Modifier.size(18.dp))
+                }
               }
             }
           }
-          if (lowStockOnlyProducts.isNotEmpty()) {
+          if (showLowAlertCard) {
             Card(
               onClick = {
                 showAlertsDialog = false
@@ -851,21 +980,70 @@ fun DashboardScreen(
               border = BorderStroke(1.dp, nexo.warning.copy(alpha = 0.4f)),
               modifier = Modifier.fillMaxWidth().testTag("alert_item_low_stock"),
             ) {
-              Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                  text = "${lowStockOnlyProducts.size} productos con stock bajo",
-                  style = MaterialTheme.typography.titleSmall,
-                  color = MaterialTheme.colorScheme.onSurface,
-                  fontWeight = FontWeight.Bold,
-                )
-                Text(
-                  text = lowStockOnlyProducts.take(4).joinToString(", ") { "${it.name} (${Formatters.formatQuantity(it.stock)})" } +
-                    if (lowStockOnlyProducts.size > 4) " y ${lowStockOnlyProducts.size - 4} más" else "",
-                  style = MaterialTheme.typography.bodySmall,
-                )
-                Text("Toca para revisar en Inventario", style = MaterialTheme.typography.labelSmall, color = nexo.mediumBlue)
+              Row(
+                modifier = Modifier.fillMaxWidth().padding(12.dp),
+                verticalAlignment = Alignment.Top,
+              ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                  Text(
+                    text = "${visibleLowProducts.size} productos con stock bajo",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontWeight = FontWeight.Bold,
+                  )
+                  Text(
+                    text = visibleLowProducts.take(4).joinToString(", ") { "${it.name} (${Formatters.formatQuantity(it.stock)})" } +
+                      if (visibleLowProducts.size > 4) " y ${visibleLowProducts.size - 4} más" else "",
+                    style = MaterialTheme.typography.bodySmall,
+                  )
+                  Text("Toca para revisar en Inventario", style = MaterialTheme.typography.labelSmall, color = nexo.mediumBlue)
+                }
+                IconButton(
+                  onClick = { onDismissLowStockAlert(activeLowIds, context) },
+                  modifier = Modifier.size(36.dp).testTag("alert_dismiss_low_stock"),
+                ) {
+                  Icon(Icons.Outlined.DeleteOutline, contentDescription = "Eliminar alerta de stock bajo", tint = nexo.loss, modifier = Modifier.size(18.dp))
+                }
               }
             }
+          }
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasSysNotifPerm) {
+            Card(
+              colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)),
+              border = BorderStroke(1.dp, nexo.mediumBlue.copy(alpha = 0.4f)),
+              modifier = Modifier.fillMaxWidth().testTag("alert_enable_system_notifications_card"),
+            ) {
+              Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                  Icon(Icons.Outlined.NotificationsActive, contentDescription = null, tint = nexo.mediumBlue, modifier = Modifier.size(18.dp))
+                  Text(
+                    text = "Recibe estos avisos en tu teléfono",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                  )
+                }
+                Text(
+                  text = "Activa las notificaciones del sistema para enterarte al instante si un producto se agota o vence la licencia.",
+                  style = MaterialTheme.typography.bodySmall,
+                )
+                OutlinedButton(
+                  onClick = { notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) },
+                  modifier = Modifier.fillMaxWidth().testTag("alert_grant_notifications_button"),
+                ) {
+                  Text("Permitir notificaciones")
+                }
+              }
+            }
+          }
+        }
+      },
+      dismissButton = {
+        if (visibleAlertCount > 0) {
+          TextButton(
+            onClick = { onDismissAllAlerts(activeOutIds, activeLowIds, activeLicenseTier, context) },
+            modifier = Modifier.testTag("alert_dismiss_all_button"),
+          ) {
+            Text("Limpiar todo", color = nexo.loss)
           }
         }
       },

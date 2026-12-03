@@ -2156,6 +2156,64 @@ class NexoBusinessLogicTest {
     assertEquals(0xA3.toByte(), pc850Bytes[4]) // ú in CP850
     assertEquals(0x82.toByte(), pc850Bytes[9]) // é in CP850
   }
+
+  @Test
+  fun `suggested 30 percent sale price, optional ENTRY reason with atomic sale price update, and clean default categories work`() = runBlocking {
+    repository.setupBusinessAndAdmin("Tienda Margen", "Ana", "admin", "1234", "CUP", "CUP ", 0L).getOrThrow()
+
+    // Default savedCategories must not force "General"
+    assertTrue(repository.savedCategoriesFlow.first().isEmpty())
+
+    // 30% suggested markup helper and real markup calculation
+    assertEquals(1_300L, com.example.ui.screens.computeSuggested30PercentSalePriceCents(1_000L))
+    assertEquals(13_000L, com.example.ui.screens.computeSuggested30PercentSalePriceCents(10_000L))
+    val realPct = com.example.ui.screens.computeRealMarkupPercent(1_000L, 1_450L)!!
+    assertEquals(45.0, realPct, 0.01)
+
+    val prod = repository.saveProduct(
+      existingId = null,
+      code = "MARG-1",
+      name = "Aceite Cocina",
+      description = "",
+      category = "General",
+      costPriceCents = 1_000L,
+      salePriceCents = 1_300L,
+      initialStock = 10.0,
+      minStock = 2.0,
+      performedBy = "admin",
+    ).getOrThrow()
+    assertTrue(repository.savedCategoriesFlow.first().isEmpty())
+    repository.openShift(0L, "", "admin").getOrThrow()
+
+    // LOSS without reason must still fail
+    val lossNoReason = repository.recordInventoryMovement(
+      productId = prod.id,
+      type = MovementType.LOSS,
+      quantity = 1.0,
+      reason = "   ",
+      performedBy = "admin",
+    )
+    assertTrue(lossNoReason.isFailure)
+
+    // ENTRY with blank reason succeeds with default reason and atomically updates sale price
+    repository.recordInventoryMovement(
+      productId = prod.id,
+      type = MovementType.ENTRY,
+      quantity = 10.0,
+      reason = "",
+      performedBy = "admin",
+      unitCostCents = 2_000L,
+      newSalePriceCents = 2_600L,
+    ).getOrThrow()
+
+    val updatedProd = db.productDao().getById(prod.id)!!
+    assertEquals(20.0, updatedProd.stock, 0.001)
+    assertEquals(1_500L, updatedProd.costPriceCents) // weighted average of 10@1000 + 10@2000
+    assertEquals(2_600L, updatedProd.salePriceCents)
+    val entryMovement = repository.movementsFlow.first().first { it.productId == prod.id && it.type == MovementType.ENTRY }
+    assertEquals("Entrada manual de inventario", entryMovement.reason)
+  }
 }
+
 
 

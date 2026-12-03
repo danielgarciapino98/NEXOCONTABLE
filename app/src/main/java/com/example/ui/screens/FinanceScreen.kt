@@ -257,6 +257,7 @@ private fun UnifiedFinanceScreen(
   var showNewPurchase by remember { mutableStateOf(false) }
   var showPurchaseHistory by remember { mutableStateOf(false) }
   var showNewExpense by remember { mutableStateOf(false) }
+  var showExpenseHistory by remember { mutableStateOf(false) }
 
   val availableCategories = remember(state.savedCategories, state.products) {
     (state.savedCategories + state.products.map { it.category })
@@ -356,13 +357,46 @@ private fun UnifiedFinanceScreen(
       Card(shape = MaterialTheme.shapes.medium, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), border = BorderStroke(1.dp, nexo.cardBorder)) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
           Text("Gastos", style = MaterialTheme.typography.titleMedium)
-          if (canWrite) {
-            Button(onClick = { showNewExpense = true }, enabled = !isBusy, modifier = Modifier.fillMaxWidth().height(48.dp)) {
-              Text("Registrar gasto", maxLines = 1)
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            if (canWrite) {
+              Button(
+                onClick = { showNewExpense = true },
+                enabled = !isBusy,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+              ) {
+                Text("Registrar gasto", maxLines = 1, softWrap = false, textAlign = TextAlign.Center)
+              }
+            }
+            OutlinedButton(
+              onClick = { showExpenseHistory = true },
+              enabled = !isBusy,
+              contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+              modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("finance_expense_history_button"),
+            ) {
+              Icon(Icons.Outlined.ReceiptLong, contentDescription = null, modifier = Modifier.size(16.dp))
+              Spacer(Modifier.width(4.dp))
+              Text("Ver todos (${state.expenses.size})", maxLines = 1, softWrap = false, textAlign = TextAlign.Center)
             }
           }
-          state.expenses.take(3).forEach { e ->
-            Text("${Formatters.formatDate(e.expenseDate, df)} • ${e.concept} • ${Formatters.formatMoney(e.amountCents, sym)}", style = MaterialTheme.typography.labelSmall)
+          if (state.expenses.isEmpty()) {
+            Text(
+              "Sin gastos registrados.",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          } else {
+            state.expenses.take(3).forEach { e ->
+              Text(
+                "${Formatters.formatDate(e.expenseDate, df)} • ${e.concept} • ${Formatters.formatMoney(e.amountCents, sym)}",
+                style = MaterialTheme.typography.labelSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+            }
           }
         }
       }
@@ -434,6 +468,15 @@ private fun UnifiedFinanceScreen(
       onConfirm = { category, concept, amount, dateMs, method, notes ->
         onRecordExpense(category, concept, amount, dateMs, method, notes) { showNewExpense = false }
       },
+    )
+  }
+
+  if (showExpenseHistory) {
+    ExpenseHistoryDialog(
+      expenses = state.expenses,
+      currencySymbol = sym,
+      dateFormat = df,
+      onDismiss = { showExpenseHistory = false },
     )
   }
 
@@ -1314,7 +1357,7 @@ private fun NewPurchaseDialog(
           "El costo de ${prod.name} cambió de ${Formatters.formatMoney(prod.costPriceCents, currencySymbol)} " +
             "a ${Formatters.formatMoney(newCostCents, currencySymbol)}.\n\n" +
             "¿Deseas actualizar también el precio de venta (actual: ${Formatters.formatMoney(prod.salePriceCents, currencySymbol)}) " +
-            "para no afectar tus ganancias?",
+            "con sugerencia de +30% sobre el nuevo costo?",
         )
       },
       confirmButton = {
@@ -1341,87 +1384,22 @@ private fun NewPurchaseDialog(
   }
 
   pendingSalePriceEdit?.let { (prod, qty, newCostCents) ->
-    val suggestedPriceCents = remember(prod.id, newCostCents) {
-      if (prod.costPriceCents > 0L && prod.salePriceCents > prod.costPriceCents) {
-        val ratio = prod.salePriceCents.toDouble() / prod.costPriceCents.toDouble()
-        (newCostCents.toDouble() * ratio).roundToLong().coerceAtLeast(newCostCents)
-      } else {
-        prod.salePriceCents.coerceAtLeast(newCostCents)
-      }
-    }
-    var newPriceInput by remember(prod.id, newCostCents) {
-      mutableStateOf(Formatters.centsToInputString(prod.salePriceCents))
-    }
-    var priceError by remember(prod.id) { mutableStateOf<String?>(null) }
-    val parsedNewPrice = Formatters.parseMoneyToCents(newPriceInput)
-    val projectedMarginCents = parsedNewPrice?.let { it - newCostCents }
-
-    AlertDialog(
-      onDismissRequest = { pendingSalePriceEdit = null },
-      title = { Text("Nuevo precio de venta") },
-      text = {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-          Text(prod.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-          Text(
-            text = "Nuevo costo: ${Formatters.formatMoney(newCostCents, currencySymbol)} • " +
-              "Precio actual: ${Formatters.formatMoney(prod.salePriceCents, currencySymbol)}",
-            style = MaterialTheme.typography.bodySmall,
-          )
-          if (suggestedPriceCents != prod.salePriceCents) {
-            TextButton(
-              onClick = {
-                newPriceInput = Formatters.centsToInputString(suggestedPriceCents)
-                priceError = null
-              },
-              contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
-            ) {
-              Text("Usar sugerido (mismo % margen): ${Formatters.formatMoney(suggestedPriceCents, currencySymbol)}")
-            }
-          }
-          OutlinedTextField(
-            value = newPriceInput,
-            onValueChange = { newPriceInput = it; priceError = null },
-            label = { Text("Nuevo precio de venta") },
-            prefix = { Text(currencySymbol) },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth().testTag("purchase_new_sale_price_input"),
-          )
-          if (projectedMarginCents != null) {
-            Text(
-              text = "Margen estimado: ${Formatters.formatMoney(projectedMarginCents, currencySymbol, includeSign = true)}",
-              style = MaterialTheme.typography.labelMedium,
-              color = if (projectedMarginCents < 0L) nexo.loss else nexo.profit,
-              fontWeight = FontWeight.SemiBold,
-            )
-          }
-          if (priceError != null) {
-            Text(priceError!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-          }
+    NewSalePriceWithMarginDialog(
+      productName = prod.name,
+      newCostCents = newCostCents,
+      currentSalePriceCents = prod.salePriceCents,
+      currencySymbol = currencySymbol,
+      isBusy = isBusy,
+      confirmLabel = "Guardar y agregar",
+      onDismiss = { pendingSalePriceEdit = null },
+      onConfirmNewPrice = { newPrice ->
+        onUpdateProductSalePrice(prod.id, newPrice) { updatedProduct ->
+          pendingSalePriceEdit = null
+          selectedProduct = updatedProduct
+          onAddLine(updatedProduct, qty, newCostCents)
+          qtyInput = "1"
+          infoBanner = "Precio actualizado y agregado: ${Formatters.formatQuantity(qty)} x ${updatedProduct.name}"
         }
-      },
-      confirmButton = {
-        Button(
-          onClick = {
-            val newPrice = Formatters.parseMoneyToCents(newPriceInput)
-            if (newPrice == null || newPrice < 0L) {
-              priceError = "Ingresa un precio de venta válido."
-            } else {
-              onUpdateProductSalePrice(prod.id, newPrice) { updatedProduct ->
-                pendingSalePriceEdit = null
-                selectedProduct = updatedProduct
-                onAddLine(updatedProduct, qty, newCostCents)
-                qtyInput = "1"
-                infoBanner = "Precio actualizado y agregado: ${Formatters.formatQuantity(qty)} x ${updatedProduct.name}"
-              }
-            }
-          },
-          enabled = !isBusy,
-          modifier = Modifier.testTag("purchase_new_sale_price_save"),
-        ) { Text("Guardar y agregar") }
-      },
-      dismissButton = {
-        TextButton(onClick = { pendingSalePriceEdit = null }) { Text("Cancelar") }
       },
     )
   }
@@ -1636,6 +1614,167 @@ private fun PurchaseHistoryDialog(
                       text = Formatters.formatMoney(p.purchase.totalCents, currencySymbol),
                       style = MaterialTheme.typography.titleSmall,
                       fontWeight = FontWeight.Bold,
+                    )
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun ExpenseHistoryDialog(
+  expenses: List<com.example.data.local.ExpenseEntity>,
+  currencySymbol: String,
+  dateFormat: String,
+  onDismiss: () -> Unit,
+) {
+  val nexo = LocalNexoColors.current
+  var search by remember { mutableStateOf("") }
+  var selectedCategory by remember { mutableStateOf("Todas") }
+
+  val filteredExpenses = remember(expenses, search, selectedCategory) {
+    val q = search.trim().lowercase()
+    expenses.distinctBy { it.id }.filter { exp ->
+      val matchCategory = selectedCategory == "Todas" || exp.category == selectedCategory
+      val matchQuery = q.isEmpty() ||
+        exp.concept.lowercase().contains(q) ||
+        exp.category.lowercase().contains(q) ||
+        exp.paymentMethod.lowercase().contains(q) ||
+        exp.notes.lowercase().contains(q)
+      matchCategory && matchQuery
+    }
+  }
+  val filteredTotalCents = remember(filteredExpenses) { filteredExpenses.sumOf { it.amountCents } }
+
+  Dialog(
+    onDismissRequest = onDismiss,
+    properties = DialogProperties(usePlatformDefaultWidth = false),
+  ) {
+    Surface(
+      shape = MaterialTheme.shapes.large,
+      color = MaterialTheme.colorScheme.background,
+      modifier = Modifier
+        .fillMaxSize()
+        .padding(horizontal = 12.dp, vertical = 18.dp),
+    ) {
+      Column(modifier = Modifier.fillMaxSize()) {
+        Surface(color = nexo.navy) {
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+          ) {
+            Column(modifier = Modifier.weight(1f)) {
+              Text(
+                text = "Historial de Gastos",
+                style = MaterialTheme.typography.titleMedium,
+                color = Color.White,
+                fontWeight = FontWeight.Bold,
+              )
+              Text(
+                text = "${filteredExpenses.size} registros • Total: ${Formatters.formatMoney(filteredTotalCents, currencySymbol)}",
+                style = MaterialTheme.typography.labelSmall,
+                color = Color(0xFFCBD5E1),
+              )
+            }
+            IconButton(onClick = onDismiss) {
+              Icon(Icons.Outlined.Close, contentDescription = "Cerrar", tint = Color.White)
+            }
+          }
+        }
+
+        Column(modifier = Modifier.fillMaxSize().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+          OutlinedTextField(
+            value = search,
+            onValueChange = { search = it },
+            label = { Text("Buscar por concepto, categoría o método") },
+            leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
+            trailingIcon = { ClearTextButton(value = search, onClear = { search = "" }) },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().testTag("expense_history_search"),
+          )
+
+          Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            FilterChip(
+              selected = selectedCategory == "Todas",
+              onClick = { selectedCategory = "Todas" },
+              label = { Text("Todas") },
+            )
+            ExpenseCategory.entries.forEach { cat ->
+              FilterChip(
+                selected = selectedCategory == cat.label,
+                onClick = { selectedCategory = cat.label },
+                label = { Text(cat.label) },
+              )
+            }
+          }
+
+          if (filteredExpenses.isEmpty()) {
+            EmptyStateCard(
+              icon = Icons.Outlined.ReceiptLong,
+              title = "Sin gastos encontrados",
+              description = if (expenses.isEmpty()) {
+                "Cuando registres un gasto aparecerá aquí su historial completo."
+              } else {
+                "No hay gastos que coincidan con el filtro actual."
+              },
+            )
+          } else {
+            LazyColumn(
+              modifier = Modifier.weight(1f),
+              verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              items(filteredExpenses, key = { "hist_e_${it.id}" }) { exp ->
+                Card(
+                  shape = MaterialTheme.shapes.small,
+                  colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                  border = BorderStroke(1.dp, nexo.cardBorder),
+                  modifier = Modifier.fillMaxWidth().testTag("expense_history_item_${exp.id}"),
+                ) {
+                  Row(
+                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                  ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                      Text(
+                        text = exp.concept,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                      )
+                      Text(
+                        text = "${exp.category} • ${exp.paymentMethod} • ${Formatters.formatDate(exp.expenseDate, dateFormat)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                      )
+                      if (exp.notes.isNotBlank()) {
+                        Text(
+                          text = exp.notes,
+                          style = MaterialTheme.typography.labelSmall,
+                          color = MaterialTheme.colorScheme.onSurfaceVariant,
+                          maxLines = 2,
+                          overflow = TextOverflow.Ellipsis,
+                        )
+                      }
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                      text = "-${Formatters.formatMoney(exp.amountCents, currencySymbol)}",
+                      style = MaterialTheme.typography.titleSmall,
+                      fontWeight = FontWeight.Bold,
+                      color = nexo.loss,
                     )
                   }
                 }

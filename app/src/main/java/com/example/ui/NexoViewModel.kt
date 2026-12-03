@@ -12,11 +12,13 @@ import com.example.core.Formatters
 import com.example.core.LicenseCodeVault
 import com.example.core.LicenseReserveState
 import com.example.core.LicenseStatus
+import com.example.core.NexoNotificationHelper
 import com.example.core.PartialCutDraft
 import com.example.core.TicketPrinter
 import com.example.core.LocalImageStore
 import com.example.data.backup.BackupManager
 import com.example.data.backup.BackupPreview
+import com.example.data.local.AlertPrefsState
 import com.example.data.local.BusinessConfigEntity
 import com.example.data.local.CashAuditEntity
 import com.example.data.local.CashDenominationEntity
@@ -88,9 +90,12 @@ data class NexoAppState(
   val cashDenominations: List<CashDenominationEntity> = emptyList(),
   val cashAudits: List<CashAuditEntity> = emptyList(),
   val inventoryAudits: List<InventoryAuditWithItems> = emptyList(),
-  val savedCategories: List<String> = listOf("General"),
+  val savedCategories: List<String> = emptyList(),
   val archivedProducts: List<ProductEntity> = emptyList(),
   val alertedLowStockIds: Set<Long> = emptySet(),
+  val alertPrefsState: AlertPrefsState = AlertPrefsState(),
+  val systemNotificationsEnabled: Boolean = true,
+  val notificationPermissionRequested: Boolean = false,
 ) {
   val hasMovements: Boolean
     get() = sales.isNotEmpty() || purchases.isNotEmpty() || expenses.isNotEmpty() ||
@@ -169,13 +174,22 @@ class NexoViewModel(
     }
   }
 
+  private val alertPrefsCombinedFlow = combine(
+    repository.alertPrefsStateFlow,
+    repository.systemNotificationsEnabledFlow,
+    repository.notificationPermissionRequestedFlow,
+  ) { alertPrefs, sysNotifEnabled, permRequested ->
+    Triple(alertPrefs, sysNotifEnabled, permRequested)
+  }
+
   private val runtimeMetaFlow = combine(
     licenseStateFlow,
     clockFlow,
     repository.archivedProductsFlow,
     repository.alertedLowStockIdsFlow,
-  ) { _, nowMs, archived, alertedIds ->
-    Triple(nowMs, archived, alertedIds)
+    alertPrefsCombinedFlow,
+  ) { _, nowMs, archived, alertedIds, alertTuple ->
+    Penta(nowMs, archived, alertedIds, alertTuple.first, alertTuple.second to alertTuple.third)
   }
 
   val ticketPrinterMac: StateFlow<String?> = repository.ticketPrinterMacFlow.stateIn(
@@ -249,6 +263,9 @@ class NexoViewModel(
       savedCategories = aud.fifth,
       archivedProducts = runtimeMeta.second,
       alertedLowStockIds = runtimeMeta.third,
+      alertPrefsState = runtimeMeta.fourth,
+      systemNotificationsEnabled = runtimeMeta.fifth.first,
+      notificationPermissionRequested = runtimeMeta.fifth.second,
     )
   }.stateIn(
     scope = viewModelScope,
@@ -794,6 +811,7 @@ class NexoViewModel(
     allowNegativeAuthorized: Boolean,
     unitCostCents: Long? = null,
     timestamp: Long? = null,
+    newSalePriceCents: Long? = null,
     onDone: () -> Unit,
   ) {
     if (_isBusy.value) return
@@ -810,14 +828,149 @@ class NexoViewModel(
           allowNegativeAuthorized = allowNegativeAuthorized,
           unitCostCents = unitCostCents,
           timestamp = timestamp,
+          newSalePriceCents = newSalePriceCents,
         ).onSuccess {
-          notify("Movimiento de inventario registrado")
+          notify(
+            if (newSalePriceCents != null) "Movimiento y precio de venta actualizados"
+            else "Movimiento de inventario registrado"
+          )
           onDone()
         }.onFailure {
           notify(it.message ?: "No se pudo registrar el movimiento")
         }
       } finally {
         _isBusy.value = false
+      }
+    }
+  }
+
+  fun markDashboardAlertsSeen(outIds: Set<Long>, lowIds: Set<Long>, licenseTier: String?) {
+    viewModelScope.launch {
+      repository.markAlertsSeen(outIds, lowIds, licenseTier)
+    }
+  }
+
+  fun dismissOutOfStockAlert(outIds: Set<Long>, context: Context? = null) {
+    viewModelScope.launch {
+      repository.dismissOutOfStockAlerts(outIds)
+      context?.let { NexoNotificationHelper.cancelAlert(it, NexoNotificationHelper.NOTIF_ID_OUT_OF_STOCK) }
+    }
+  }
+
+  fun dismissLowStockAlert(lowIds: Set<Long>, context: Context? = null) {
+    viewModelScope.launch {
+      repository.dismissLowStockAlerts(lowIds)
+      context?.let { NexoNotificationHelper.cancelAlert(it, NexoNotificationHelper.NOTIF_ID_LOW_STOCK) }
+    }
+  }
+
+  fun dismissLicenseAlert(licenseTier: String, context: Context? = null) {
+    viewModelScope.launch {
+      repository.dismissLicenseAlert(licenseTier)
+      context?.let { NexoNotificationHelper.cancelAlert(it, NexoNotificationHelper.NOTIF_ID_LICENSE) }
+    }
+  }
+
+  fun dismissAllDashboardAlerts(
+    outIds: Set<Long>,
+    lowIds: Set<Long>,
+    licenseTier: String?,
+    context: Context? = null,
+  ) {
+    viewModelScope.launch {
+      repository.dismissAllAlerts(outIds, lowIds, licenseTier)
+      context?.let { NexoNotificationHelper.cancelAll(it) }
+    }
+  }
+
+  fun setSystemNotificationsEnabled(enabled: Boolean, context: Context? = null) {
+    viewModelScope.launch {
+      repository.setSystemNotificationsEnabled(enabled)
+      if (!enabled) {
+        context?.let { NexoNotificationHelper.cancelAll(it) }
+      } else if (context != null) {
+        syncSystemNotifications(context)
+      }
+      notify(if (enabled) "Notificaciones del sistema activadas" else "Notificaciones del sistema desactivadas")
+    }
+  }
+
+  fun markNotificationPermissionRequested() {
+    viewModelScope.launch {
+      repository.setNotificationPermissionRequested()
+    }
+  }
+
+  fun syncSystemNotifications(context: Context) {
+    val st = appState.value
+    if (st.authState !is AuthGateState.Authenticated || st.config == null) return
+    val outProducts = st.products.filter { it.stock <= 0.0 }
+    val lowProducts = st.products.filter { it.stock > 0.0 && it.stock <= it.minStock }
+    val activeOutIds = outProducts.map { it.id }.toSet()
+    val activeLowIds = lowProducts.map { it.id }.toSet()
+    val activeLicTier = activeLicenseAlertTier(st.licenseStatus)
+
+    viewModelScope.launch {
+      repository.pruneRecoveredAlertStates(activeOutIds, activeLowIds, activeLicTier)
+      if (activeOutIds.isEmpty()) {
+        NexoNotificationHelper.cancelAlert(context, NexoNotificationHelper.NOTIF_ID_OUT_OF_STOCK)
+      }
+      if (activeLowIds.isEmpty()) {
+        NexoNotificationHelper.cancelAlert(context, NexoNotificationHelper.NOTIF_ID_LOW_STOCK)
+      }
+      if (activeLicTier == null) {
+        NexoNotificationHelper.cancelAlert(context, NexoNotificationHelper.NOTIF_ID_LICENSE)
+      }
+      if (!st.systemNotificationsEnabled || !NexoNotificationHelper.hasPermission(context)) {
+        return@launch
+      }
+
+      val prefs = st.alertPrefsState
+      var changed = false
+      if (activeOutIds.any { it !in prefs.notifiedOutOfStockIds && it !in prefs.dismissedOutOfStockIds }) {
+        val sample = outProducts.take(3).joinToString(", ") { it.name }
+        val extra = if (outProducts.size > 3) " y ${outProducts.size - 3} más" else ""
+        NexoNotificationHelper.postAlert(
+          context = context,
+          notificationId = NexoNotificationHelper.NOTIF_ID_OUT_OF_STOCK,
+          title = "${outProducts.size} producto(s) agotado(s) (stock 0)",
+          message = "$sample$extra. Revisa Inventario para reponer.",
+        )
+        changed = true
+      }
+      if (activeLowIds.any { it !in prefs.notifiedLowStockIds && it !in prefs.dismissedLowStockAlertIds }) {
+        val sample = lowProducts.take(3).joinToString(", ") { "${it.name} (${Formatters.formatQuantity(it.stock)})" }
+        val extra = if (lowProducts.size > 3) " y ${lowProducts.size - 3} más" else ""
+        NexoNotificationHelper.postAlert(
+          context = context,
+          notificationId = NexoNotificationHelper.NOTIF_ID_LOW_STOCK,
+          title = "${lowProducts.size} producto(s) con stock bajo",
+          message = "$sample$extra.",
+        )
+        changed = true
+      }
+      if (activeLicTier != null &&
+        prefs.notifiedLicenseTier != activeLicTier &&
+        prefs.dismissedLicenseTier != activeLicTier
+      ) {
+        val (title, body) = when (val lic = st.licenseStatus) {
+          is LicenseStatus.Expired ->
+            "Licencia vencida" to "El sistema está en modo solo lectura. Activa una licencia para continuar."
+          is LicenseStatus.Trial ->
+            "Evaluación por vencer" to "Quedan ${lic.daysRemaining} día(s) de evaluación local."
+          is LicenseStatus.Active ->
+            "Licencia por vencer" to "Tu licencia vence en ${lic.daysRemaining} día(s). Renuévala a tiempo."
+        }
+        NexoNotificationHelper.postAlert(
+          context = context,
+          notificationId = NexoNotificationHelper.NOTIF_ID_LICENSE,
+          title = title,
+          message = body,
+        )
+        changed = true
+      }
+      if (changed) {
+        repository.updateNotifiedAlertSnapshot(activeOutIds, activeLowIds, activeLicTier)
       }
     }
   }
@@ -1960,6 +2113,20 @@ class NexoViewModel(
 
   companion object {
     const val MAX_SALE_CARTS = 8
+
+    fun activeLicenseAlertTier(status: LicenseStatus): String? = when (status) {
+      is LicenseStatus.Expired -> "EXPIRED"
+      is LicenseStatus.Trial -> when {
+        status.daysRemaining <= 1 -> "TRIAL_URGENT"
+        status.daysRemaining <= 5 -> "TRIAL_SOON"
+        else -> null
+      }
+      is LicenseStatus.Active -> when {
+        status.daysRemaining <= 2 -> "ACTIVE_URGENT"
+        status.daysRemaining <= 7 -> "ACTIVE_SOON"
+        else -> null
+      }
+    }
 
     fun factory(container: AppContainer): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
       @Suppress("UNCHECKED_CAST")

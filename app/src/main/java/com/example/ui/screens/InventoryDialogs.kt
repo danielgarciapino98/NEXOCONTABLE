@@ -8,6 +8,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -26,6 +27,7 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.CameraAlt
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.WarningAmber
@@ -37,6 +39,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -44,6 +47,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -78,6 +82,148 @@ import kotlinx.coroutines.launch
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Locale
+import kotlin.math.roundToLong
+
+fun computeSuggested30PercentSalePriceCents(costCents: Long): Long {
+  if (costCents <= 0L) return 0L
+  return (costCents.toDouble() * 1.30).roundToLong().coerceAtLeast(costCents)
+}
+
+fun computeRealMarkupPercent(costCents: Long, saleCents: Long): Double? {
+  if (costCents <= 0L) return null
+  return ((saleCents - costCents).toDouble() / costCents.toDouble()) * 100.0
+}
+
+@Composable
+fun SalePriceMarginPreview(
+  costCents: Long?,
+  saleCents: Long?,
+  currencySymbol: String,
+  modifier: Modifier = Modifier,
+) {
+  val nexo = LocalNexoColors.current
+  if (costCents == null || saleCents == null) return
+  val profitCents = saleCents - costCents
+  val pct = computeRealMarkupPercent(costCents, saleCents)
+  val statusColor = when {
+    profitCents < 0L -> nexo.loss
+    pct != null && pct < 10.0 -> nexo.warning
+    else -> nexo.profit
+  }
+  val text = if (pct != null) {
+    val pctFormatted = String.format(Locale.US, "%+.1f%%", pct)
+    "Porcentaje real sobre costo: $pctFormatted (Ganancia: ${Formatters.formatMoney(profitCents, currencySymbol, includeSign = true)})"
+  } else {
+    "Ganancia neta: ${Formatters.formatMoney(profitCents, currencySymbol, includeSign = true)}"
+  }
+  Text(
+    text = text,
+    style = MaterialTheme.typography.labelMedium,
+    color = statusColor,
+    fontWeight = FontWeight.SemiBold,
+    modifier = modifier.testTag("sale_price_real_percent_text"),
+  )
+}
+
+@Composable
+fun NewSalePriceWithMarginDialog(
+  productName: String,
+  newCostCents: Long,
+  currentSalePriceCents: Long,
+  currencySymbol: String,
+  isBusy: Boolean,
+  confirmLabel: String = "Guardar y aplicar",
+  onDismiss: () -> Unit,
+  onConfirmNewPrice: (Long) -> Unit,
+) {
+  val suggestedPriceCents = remember(newCostCents) {
+    computeSuggested30PercentSalePriceCents(newCostCents).let { suggested ->
+      if (newCostCents > 0L) suggested else currentSalePriceCents
+    }
+  }
+  var newPriceInput by remember(productName, newCostCents) {
+    mutableStateOf(Formatters.centsToInputString(suggestedPriceCents))
+  }
+  var priceError by remember(productName, newCostCents) { mutableStateOf<String?>(null) }
+  val parsedNewPrice = Formatters.parseMoneyToCents(newPriceInput)
+
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    title = { Text("Nuevo precio de venta") },
+    text = {
+      Column(
+        modifier = Modifier.verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        Text(productName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+        Text(
+          text = "Nuevo costo: ${Formatters.formatMoney(newCostCents, currencySymbol)} • Precio actual: ${Formatters.formatMoney(currentSalePriceCents, currencySymbol)}",
+          style = MaterialTheme.typography.bodySmall,
+        )
+        Row(
+          modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          if (newCostCents > 0L) {
+            FilterChip(
+              selected = parsedNewPrice == suggestedPriceCents,
+              onClick = {
+                newPriceInput = Formatters.centsToInputString(suggestedPriceCents)
+                priceError = null
+              },
+              label = { Text("Sugerido +30% (${Formatters.formatMoney(suggestedPriceCents, currencySymbol)})", maxLines = 1, softWrap = false) },
+              modifier = Modifier.testTag("sale_price_suggest_30_chip"),
+            )
+          }
+          if (currentSalePriceCents != suggestedPriceCents) {
+            FilterChip(
+              selected = parsedNewPrice == currentSalePriceCents,
+              onClick = {
+                newPriceInput = Formatters.centsToInputString(currentSalePriceCents)
+                priceError = null
+              },
+              label = { Text("Actual (${Formatters.formatMoney(currentSalePriceCents, currencySymbol)})", maxLines = 1, softWrap = false) },
+            )
+          }
+        }
+        OutlinedTextField(
+          value = newPriceInput,
+          onValueChange = { newPriceInput = it; priceError = null },
+          label = { Text("Precio de venta editable") },
+          prefix = { Text(currencySymbol) },
+          keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth().testTag("purchase_new_sale_price_input"),
+        )
+        SalePriceMarginPreview(
+          costCents = newCostCents,
+          saleCents = parsedNewPrice,
+          currencySymbol = currencySymbol,
+        )
+        if (priceError != null) {
+          Text(priceError!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+        }
+      }
+    },
+    confirmButton = {
+      Button(
+        onClick = {
+          val newPrice = Formatters.parseMoneyToCents(newPriceInput)
+          if (newPrice == null || newPrice < 0L) {
+            priceError = "Ingresa un precio de venta válido."
+          } else {
+            onConfirmNewPrice(newPrice)
+          }
+        },
+        enabled = !isBusy,
+        modifier = Modifier.testTag("purchase_new_sale_price_save"),
+      ) { Text(confirmLabel) }
+    },
+    dismissButton = {
+      TextButton(onClick = onDismiss) { Text("Cancelar") }
+    },
+  )
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -491,6 +637,33 @@ fun ProductFormDialog(
             modifier = Modifier.weight(1f).testTag("product_sale_input"),
           )
         }
+        val parsedCostPreview = Formatters.parseMoneyToCents(costInput)
+        val parsedSalePreview = Formatters.parseMoneyToCents(saleInput)
+        if (parsedCostPreview != null && parsedCostPreview > 0L) {
+          val suggested30 = computeSuggested30PercentSalePriceCents(parsedCostPreview)
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+          ) {
+            TextButton(
+              onClick = {
+                saleInput = Formatters.centsToInputString(suggested30)
+                errorText = null
+              },
+              contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+            ) {
+              Text("Sugerir +30%: ${Formatters.formatMoney(suggested30, currencySymbol)}")
+            }
+          }
+        }
+        if (parsedCostPreview != null && parsedSalePreview != null) {
+          SalePriceMarginPreview(
+            costCents = parsedCostPreview,
+            saleCents = parsedSalePreview,
+            currencySymbol = currencySymbol,
+          )
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
           if (existing == null) {
             OutlinedTextField(
@@ -835,6 +1008,7 @@ fun ManageCategoriesDialog(
 @Composable
 fun InventoryMovementDialog(
   product: ProductEntity,
+  currencySymbol: String = "CUP ",
   isBusy: Boolean,
   onDismiss: () -> Unit,
   onConfirm: (
@@ -844,9 +1018,11 @@ fun InventoryMovementDialog(
     allowNegativeAuthorized: Boolean,
     unitCostCents: Long?,
     timestamp: Long?,
+    newSalePriceCents: Long?,
   ) -> Unit,
   onVerifyAdminPassword: suspend (String) -> Boolean,
 ) {
+  val nexo = LocalNexoColors.current
   val movementOptions = listOf(
     MovementType.ENTRY,
     MovementType.EXIT,
@@ -868,7 +1044,11 @@ fun InventoryMovementDialog(
   var showAdminPrompt by remember { mutableStateOf(false) }
   var adminAuthError by remember { mutableStateOf<String?>(null) }
   var pendingNegativeSubmit by remember { mutableStateOf<Triple<MovementType, Double, String>?>(null) }
+  var pendingCostChangePrompt by remember { mutableStateOf<PendingMovementDraft?>(null) }
+  var pendingSalePriceDialog by remember { mutableStateOf<PendingMovementDraft?>(null) }
   val scope = rememberCoroutineScope()
+
+  val isReasonOptional = selectedType == MovementType.ENTRY
 
   AlertDialog(
     onDismissRequest = onDismiss,
@@ -896,7 +1076,8 @@ fun InventoryMovementDialog(
             trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = typeExpanded) },
             modifier = Modifier
               .menuAnchor(MenuAnchorType.PrimaryNotEditable)
-              .fillMaxWidth(),
+              .fillMaxWidth()
+              .testTag("movement_type_dropdown"),
           )
           ExposedDropdownMenu(
             expanded = typeExpanded,
@@ -908,7 +1089,28 @@ fun InventoryMovementDialog(
                 onClick = {
                   selectedType = opt
                   typeExpanded = false
+                  errorText = null
                 },
+              )
+            }
+          }
+        }
+
+        if (selectedType == MovementType.ENTRY) {
+          Surface(
+            shape = MaterialTheme.shapes.small,
+            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Row(
+              modifier = Modifier.padding(10.dp),
+              verticalAlignment = Alignment.Top,
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              Icon(Icons.Outlined.Info, contentDescription = null, tint = nexo.mediumBlue, modifier = Modifier.size(18.dp))
+              Text(
+                text = "Solo suma unidades al inventario y actualiza el costo promedio; no descuenta efectivo de caja. Para compras pagadas usa Finanzas.",
+                style = MaterialTheme.typography.bodySmall,
               )
             }
           }
@@ -924,15 +1126,15 @@ fun InventoryMovementDialog(
           },
           keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
           singleLine = true,
-          modifier = Modifier.fillMaxWidth(),
+          modifier = Modifier.fillMaxWidth().testTag("movement_qty_input"),
         )
 
         OutlinedTextField(
           value = reasonInput,
           onValueChange = { reasonInput = it; errorText = null },
-          label = { Text("Motivo obligatorio") },
+          label = { Text(if (isReasonOptional) "Motivo (opcional)" else "Motivo obligatorio") },
           singleLine = true,
-          modifier = Modifier.fillMaxWidth(),
+          modifier = Modifier.fillMaxWidth().testTag("movement_reason_input"),
         )
 
         if (selectedType in listOf(MovementType.ENTRY, MovementType.RETURN_IN, MovementType.PURCHASE)) {
@@ -940,9 +1142,10 @@ fun InventoryMovementDialog(
             value = costInput,
             onValueChange = { costInput = it; errorText = null },
             label = { Text("Costo unitario de la entrada") },
+            prefix = { Text(currencySymbol) },
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
             singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().testTag("movement_cost_input"),
           )
         }
 
@@ -980,9 +1183,14 @@ fun InventoryMovementDialog(
             errorText = "Ingresa una cantidad válida."
             return@Button
           }
-          if (reasonInput.isBlank()) {
+          if (!isReasonOptional && reasonInput.isBlank()) {
             errorText = "El motivo es obligatorio."
             return@Button
+          }
+          val resolvedReason = if (isReasonOptional && reasonInput.isBlank()) {
+            "Entrada manual de inventario"
+          } else {
+            reasonInput.trim()
           }
           val incoming = selectedType in listOf(MovementType.ENTRY, MovementType.RETURN_IN, MovementType.PURCHASE)
           val cost = if (incoming) Formatters.parseMoneyToCents(costInput) else null
@@ -1008,14 +1216,17 @@ fun InventoryMovementDialog(
               errorText = "No se permiten existencias negativas sin autorización expresa."
               return@Button
             }
-            pendingNegativeSubmit = Triple(selectedType, qty, reasonInput)
+            pendingNegativeSubmit = Triple(selectedType, qty, resolvedReason)
             adminAuthError = null
             showAdminPrompt = true
+          } else if (incoming && cost != null && cost != product.costPriceCents) {
+            pendingCostChangePrompt = PendingMovementDraft(selectedType, qty, resolvedReason, cost, dateMs)
           } else {
-            onConfirm(selectedType, qty, reasonInput, false, cost, dateMs)
+            onConfirm(selectedType, qty, resolvedReason, false, cost, dateMs, null)
           }
         },
         enabled = !isBusy,
+        modifier = Modifier.testTag("movement_apply_button"),
       ) {
         Text("Aplicar")
       }
@@ -1024,6 +1235,55 @@ fun InventoryMovementDialog(
       OutlinedButton(onClick = onDismiss) { Text("Cancelar") }
     },
   )
+
+  pendingCostChangePrompt?.let { draft ->
+    AlertDialog(
+      onDismissRequest = { pendingCostChangePrompt = null },
+      title = { Text("El costo unitario cambió") },
+      text = {
+        Text(
+          "El costo de ${product.name} cambió de ${Formatters.formatMoney(product.costPriceCents, currencySymbol)} " +
+            "a ${Formatters.formatMoney(draft.unitCostCents, currencySymbol)}.\n\n" +
+            "¿Deseas actualizar también el precio de venta (actual: ${Formatters.formatMoney(product.salePriceCents, currencySymbol)}) " +
+            "con sugerencia de +30% sobre el nuevo costo?",
+        )
+      },
+      confirmButton = {
+        Button(
+          onClick = {
+            pendingCostChangePrompt = null
+            pendingSalePriceDialog = draft
+          },
+          modifier = Modifier.testTag("movement_update_sale_price_yes"),
+        ) { Text("Actualizar precio") }
+      },
+      dismissButton = {
+        TextButton(
+          onClick = {
+            pendingCostChangePrompt = null
+            onConfirm(draft.type, draft.qty, draft.reason, false, draft.unitCostCents, draft.dateMs, null)
+          },
+          modifier = Modifier.testTag("movement_update_sale_price_keep"),
+        ) { Text("Mantener precio") }
+      },
+    )
+  }
+
+  pendingSalePriceDialog?.let { draft ->
+    NewSalePriceWithMarginDialog(
+      productName = product.name,
+      newCostCents = draft.unitCostCents,
+      currentSalePriceCents = product.salePriceCents,
+      currencySymbol = currencySymbol,
+      isBusy = isBusy,
+      confirmLabel = "Guardar y aplicar",
+      onDismiss = { pendingSalePriceDialog = null },
+      onConfirmNewPrice = { newSalePriceCents ->
+        pendingSalePriceDialog = null
+        onConfirm(draft.type, draft.qty, draft.reason, false, draft.unitCostCents, draft.dateMs, newSalePriceCents)
+      },
+    )
+  }
 
   if (showAdminPrompt && pendingNegativeSubmit != null) {
     AdminAuthDialog(
@@ -1041,7 +1301,7 @@ fun InventoryMovementDialog(
             val dateNegative = runCatching {
               SimpleDateFormat("dd/MM/yyyy", Locale.getDefault()).parse(dateInput)?.time
             }.getOrNull()
-            onConfirm(t, q, r, true, costNegative, dateNegative)
+            onConfirm(t, q, r, true, costNegative, dateNegative, null)
           } else {
             adminAuthError = "Contraseña o PIN incorrecto."
           }
@@ -1050,3 +1310,11 @@ fun InventoryMovementDialog(
     )
   }
 }
+
+private data class PendingMovementDraft(
+  val type: MovementType,
+  val qty: Double,
+  val reason: String,
+  val unitCostCents: Long,
+  val dateMs: Long,
+)

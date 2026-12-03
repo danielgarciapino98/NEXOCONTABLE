@@ -9,6 +9,7 @@ import com.example.core.LicenseStatus
 import com.example.core.LicenseValidationResult
 import com.example.core.LicenseVerifier
 import com.example.core.PasswordHasher
+import com.example.data.local.AlertPrefsState
 import com.example.data.local.BusinessConfigEntity
 import com.example.data.local.CashAuditEntity
 import com.example.data.local.CashDenominationEntity
@@ -165,6 +166,9 @@ class NexoRepository(
   val maxObservedTimeMsFlow: Flow<Long> = sessionPreferences.maxObservedTimeMs
   val savedCategoriesFlow: Flow<List<String>> = sessionPreferences.savedCategories
   val alertedLowStockIdsFlow: Flow<Set<Long>> = sessionPreferences.alertedLowStockProductIds
+  val systemNotificationsEnabledFlow: Flow<Boolean> = sessionPreferences.systemNotificationsEnabled
+  val notificationPermissionRequestedFlow: Flow<Boolean> = sessionPreferences.notificationPermissionRequested
+  val alertPrefsStateFlow: Flow<AlertPrefsState> = sessionPreferences.alertPrefsState
 
   suspend fun getInstallationId(): String = sessionPreferences.getOrCreateInstallationId()
 
@@ -503,6 +507,36 @@ class NexoRepository(
   suspend fun getPrinterEncoding(): PrinterTextEncoding = sessionPreferences.printerEncoding.first()
 
   suspend fun setPrinterEncoding(encoding: PrinterTextEncoding) = sessionPreferences.setPrinterEncoding(encoding)
+
+  suspend fun setSystemNotificationsEnabled(enabled: Boolean) =
+    sessionPreferences.setSystemNotificationsEnabled(enabled)
+
+  suspend fun setNotificationPermissionRequested() =
+    sessionPreferences.setNotificationPermissionRequested()
+
+  suspend fun markAlertsSeen(outIds: Set<Long>, lowIds: Set<Long>, licenseTier: String?) =
+    sessionPreferences.markAlertsSeen(outIds, lowIds, licenseTier)
+
+  suspend fun dismissOutOfStockAlerts(outIds: Set<Long>) =
+    sessionPreferences.dismissOutOfStockAlerts(outIds)
+
+  suspend fun dismissLowStockAlerts(lowIds: Set<Long>) =
+    sessionPreferences.dismissLowStockAlerts(lowIds)
+
+  suspend fun dismissLicenseAlert(licenseTier: String) =
+    sessionPreferences.dismissLicenseAlert(licenseTier)
+
+  suspend fun dismissAllAlerts(outIds: Set<Long>, lowIds: Set<Long>, licenseTier: String?) =
+    sessionPreferences.dismissAllAlerts(outIds, lowIds, licenseTier)
+
+  suspend fun updateNotifiedAlertSnapshot(outIds: Set<Long>, lowIds: Set<Long>, licenseTier: String?) =
+    sessionPreferences.updateNotifiedAlertSnapshot(outIds, lowIds, licenseTier)
+
+  suspend fun pruneRecoveredAlertStates(
+    activeOutIds: Set<Long>,
+    activeLowIds: Set<Long>,
+    activeLicenseTier: String?,
+  ) = sessionPreferences.pruneRecoveredAlertStates(activeOutIds, activeLowIds, activeLicenseTier)
 
   suspend fun getPurchaseWithItems(id: Long): PurchaseWithItems? = purchaseDao.getPurchaseWithItems(id)
 
@@ -890,7 +924,9 @@ class NexoRepository(
         updated
       }
     }.also { saved ->
-      sessionPreferences.addSavedCategory(cleanCategory)
+      if (!cleanCategory.equals("General", ignoreCase = true)) {
+        sessionPreferences.addSavedCategory(cleanCategory)
+      }
       if (saved.stock > saved.minStock) {
         sessionPreferences.clearAlertedLowStockProductIds(listOf(saved.id))
       }
@@ -976,6 +1012,7 @@ class NexoRepository(
     timestamp: Long? = null,
     referenceType: String? = null,
     referenceId: Long? = null,
+    newSalePriceCents: Long? = null,
   ): Result<Unit> = runCatching {
     ensureWriteLicenseAllowed()
     ensureShiftOpen()
@@ -985,7 +1022,15 @@ class NexoRepository(
     if (type == MovementType.ADJUSTMENT && quantity == 0.0) {
       throw BusinessRuleException("El ajuste de cantidad no puede ser cero.")
     }
-    val cleanReason = reason.trim()
+    if (newSalePriceCents != null && newSalePriceCents < 0L) {
+      throw BusinessRuleException("El precio de venta no puede ser negativo.")
+    }
+    val rawReason = reason.trim()
+    val cleanReason = if (rawReason.isEmpty() && type == MovementType.ENTRY) {
+      "Entrada manual de inventario"
+    } else {
+      rawReason
+    }
     if (cleanReason.isEmpty()) {
       throw BusinessRuleException("Indica el motivo del movimiento de inventario.")
     }
@@ -1023,7 +1068,14 @@ class NexoRepository(
       } else {
         cleanReason
       }
-      productDao.update(product.copy(stock = newStock, costPriceCents = newCost, updatedAt = now))
+      productDao.update(
+        product.copy(
+          stock = newStock,
+          costPriceCents = newCost,
+          salePriceCents = newSalePriceCents ?: product.salePriceCents,
+          updatedAt = now,
+        )
+      )
       movementDao.insert(
         InventoryMovementEntity(
           productId = product.id,
