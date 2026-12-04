@@ -19,6 +19,7 @@ object NexoNotificationHelper {
   const val NOTIF_ID_LICENSE = 2001
   const val NOTIF_ID_OUT_OF_STOCK = 2002
   const val NOTIF_ID_LOW_STOCK = 2003
+  const val NOTIF_ID_APP_UPDATE = 2004
 
   fun hasPermission(context: Context): Boolean {
     return Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||

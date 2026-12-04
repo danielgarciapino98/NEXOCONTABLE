@@ -41,6 +41,13 @@ data class AlertPrefsState(
   val notifiedLicenseTier: String? = null,
 )
 
+data class UpdateCheckPrefs(
+  val lastCheckAtMs: Long = 0L,
+  val lastEtag: String? = null,
+  val notifiedVersionCode: Int = 0,
+  val postponedVersionCode: Int = 0,
+)
+
 class SessionPreferences(private val context: Context) {
   private val keyLoggedInUser = stringPreferencesKey("logged_in_username")
   private val keyInstallationId = stringPreferencesKey("installation_id")
@@ -61,6 +68,10 @@ class SessionPreferences(private val context: Context) {
   private val keyNotifiedOutIds = stringSetPreferencesKey("notified_out_of_stock_ids")
   private val keyNotifiedLowIds = stringSetPreferencesKey("notified_low_stock_ids")
   private val keyNotifiedLicTier = stringPreferencesKey("notified_license_alert_tier")
+  private val keyLastUpdateCheckAtMs = longPreferencesKey("last_update_check_at_ms")
+  private val keyLastUpdateEtag = stringPreferencesKey("last_update_etag")
+  private val keyNotifiedUpdateVersionCode = intPreferencesKey("notified_update_version_code")
+  private val keyPostponedUpdateVersionCode = intPreferencesKey("postponed_update_version_code")
 
   val alertedLowStockProductIds: Flow<Set<Long>> = context.nexoDataStore.data.map { prefs ->
     prefs[keyAlertedLowStockIds].orEmpty().mapNotNull { it.toLongOrNull() }.toSet()
@@ -321,5 +332,37 @@ class SessionPreferences(private val context: Context) {
       }
     }
     return effective
+  }
+
+  val updateCheckPrefsFlow: Flow<UpdateCheckPrefs> = context.nexoDataStore.data.map { prefs ->
+    UpdateCheckPrefs(
+      lastCheckAtMs = prefs[keyLastUpdateCheckAtMs] ?: 0L,
+      lastEtag = prefs[keyLastUpdateEtag]?.takeIf { it.isNotBlank() },
+      notifiedVersionCode = prefs[keyNotifiedUpdateVersionCode] ?: 0,
+      postponedVersionCode = prefs[keyPostponedUpdateVersionCode] ?: 0,
+    )
+  }
+
+  suspend fun getUpdateCheckPrefs(): UpdateCheckPrefs = updateCheckPrefsFlow.first()
+
+  suspend fun recordSuccessfulUpdateCheck(timestampMs: Long, etag: String?) {
+    context.nexoDataStore.edit { prefs ->
+      prefs[keyLastUpdateCheckAtMs] = timestampMs
+      if (!etag.isNullOrBlank()) {
+        prefs[keyLastUpdateEtag] = etag
+      }
+    }
+  }
+
+  suspend fun markUpdateVersionNotified(versionCode: Int) {
+    context.nexoDataStore.edit { prefs ->
+      prefs[keyNotifiedUpdateVersionCode] = versionCode
+    }
+  }
+
+  suspend fun markUpdateVersionPostponed(versionCode: Int) {
+    context.nexoDataStore.edit { prefs ->
+      prefs[keyPostponedUpdateVersionCode] = versionCode
+    }
   }
 }

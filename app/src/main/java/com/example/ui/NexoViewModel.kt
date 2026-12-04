@@ -7,6 +7,9 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.AppContainer
+import com.example.BuildConfig
+import com.example.core.AppUpdateManager
+import com.example.core.AppUpdateUiState
 import com.example.core.DashboardPeriod
 import com.example.core.Formatters
 import com.example.core.LicenseCodeVault
@@ -46,7 +49,9 @@ import com.example.data.repository.PurchaseCartLine
 import com.example.data.repository.SaleCartLine
 import com.example.data.repository.SaleReturnLine
 import com.example.data.repository.ShiftStockAdjustment
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -126,6 +131,7 @@ class NexoViewModel(
   private val pdfGenerator: PdfGenerator,
   private val imageStore: LocalImageStore,
   private val licenseVault: LicenseCodeVault? = null,
+  private val appUpdateManager: AppUpdateManager? = null,
 ) : ViewModel() {
 
   init {
@@ -373,6 +379,14 @@ class NexoViewModel(
   private val _pendingBackupPreview = MutableStateFlow<BackupPreview?>(null)
   val pendingBackupPreview: StateFlow<BackupPreview?> = _pendingBackupPreview.asStateFlow()
 
+  private val _updateState = MutableStateFlow<AppUpdateUiState>(AppUpdateUiState.Idle)
+  val updateState: StateFlow<AppUpdateUiState> = _updateState.asStateFlow()
+
+  private var updateCheckJob: Job? = null
+  private var updateDownloadJob: Job? = null
+  private var postponedUpdateVersionInSession: Int? = null
+  private var lastSuccessfulUpdateCheckInSessionMs: Long = 0L
+
   private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 8)
   val messages = _messages.asSharedFlow()
 
@@ -382,6 +396,117 @@ class NexoViewModel(
 
   fun notifyMessage(msg: String) {
     notify(msg)
+  }
+
+  fun checkAppUpdateIfNeeded(context: Context, forceCheck: Boolean = false) {
+    val manager = appUpdateManager ?: return
+    if (_updateState.value !is AppUpdateUiState.Idle && !forceCheck) return
+    if (updateCheckJob?.isActive == true) return
+    if (!manager.hasNetwork(context)) return
+
+    val appCtx = context.applicationContext
+    updateCheckJob = viewModelScope.launch {
+      runCatching {
+        val prefs = repository.getUpdateCheckPrefs()
+        when (
+          val outcome = manager.checkForUpdate(
+            currentVersionCode = BuildConfig.VERSION_CODE,
+            lastCheckAtMs = lastSuccessfulUpdateCheckInSessionMs,
+            lastEtag = prefs.lastEtag,
+            forceCheck = forceCheck,
+          )
+        ) {
+          is AppUpdateManager.CheckOutcome.UpdateAvailable -> {
+            lastSuccessfulUpdateCheckInSessionMs = outcome.checkedAtMs
+            repository.recordSuccessfulUpdateCheck(outcome.checkedAtMs, outcome.etag)
+            val release = outcome.release
+            if (
+              appState.value.systemNotificationsEnabled &&
+              NexoNotificationHelper.hasPermission(appCtx) &&
+              prefs.notifiedVersionCode < release.versionCode
+            ) {
+              NexoNotificationHelper.postAlert(
+                context = appCtx,
+                notificationId = NexoNotificationHelper.NOTIF_ID_APP_UPDATE,
+                title = "Actualización disponible (v${release.versionCode})",
+                message = "Hay una nueva versión de NEXOCONTABLE (${release.releaseTitle}) lista para descargar.",
+              )
+              repository.markUpdateVersionNotified(release.versionCode)
+            }
+            if (forceCheck || postponedUpdateVersionInSession != release.versionCode) {
+              _updateState.value = AppUpdateUiState.Available(release)
+            }
+          }
+          is AppUpdateManager.CheckOutcome.UpToDate -> {
+            lastSuccessfulUpdateCheckInSessionMs = outcome.checkedAtMs
+            repository.recordSuccessfulUpdateCheck(outcome.checkedAtMs, outcome.etag)
+          }
+          AppUpdateManager.CheckOutcome.SkippedCooldown,
+          is AppUpdateManager.CheckOutcome.FailedSilently -> Unit
+        }
+      }
+    }
+  }
+
+  fun startApkUpdateDownload(context: Context) {
+    val manager = appUpdateManager ?: return
+    val release = when (val cur = _updateState.value) {
+      is AppUpdateUiState.Available -> cur.release
+      is AppUpdateUiState.Error -> cur.release
+      else -> return
+    }
+    val appCtx = context.applicationContext
+    updateDownloadJob?.cancel()
+    updateDownloadJob = viewModelScope.launch {
+      _updateState.value = AppUpdateUiState.Downloading(release, 0L, release.expectedSizeBytes)
+      val res = manager.downloadAndVerifyApk(appCtx, release) { downloaded, total ->
+        _updateState.value = AppUpdateUiState.Downloading(release, downloaded, total)
+      }
+      res.onSuccess { apkFile ->
+        NexoNotificationHelper.cancelAlert(appCtx, NexoNotificationHelper.NOTIF_ID_APP_UPDATE)
+        if (AppUpdateManager.canInstallUnknownApps(appCtx)) {
+          _updateState.value = AppUpdateUiState.ReadyToInstall(release, apkFile.absolutePath)
+        } else {
+          _updateState.value = AppUpdateUiState.NeedsInstallPermission(release, apkFile.absolutePath)
+        }
+      }.onFailure { err ->
+        if (err is CancellationException) return@onFailure
+        _updateState.value = AppUpdateUiState.Error(
+          release = release,
+          message = err.message ?: "No se pudo descargar la actualización.",
+        )
+      }
+    }
+  }
+
+  fun cancelApkUpdateDownload() {
+    updateDownloadJob?.cancel()
+    updateDownloadJob = null
+    val cur = _updateState.value
+    if (cur is AppUpdateUiState.Downloading) {
+      _updateState.value = AppUpdateUiState.Available(cur.release)
+    }
+  }
+
+  fun postponeApkUpdate() {
+    val versionCode = when (val cur = _updateState.value) {
+      is AppUpdateUiState.Available -> cur.release.versionCode
+      is AppUpdateUiState.NeedsInstallPermission -> cur.release.versionCode
+      is AppUpdateUiState.ReadyToInstall -> cur.release.versionCode
+      is AppUpdateUiState.Error -> cur.release.versionCode
+      else -> null
+    }
+    if (versionCode != null) {
+      postponedUpdateVersionInSession = versionCode
+    }
+    _updateState.value = AppUpdateUiState.Idle
+  }
+
+  fun recheckInstallPermissionAndProceed(context: Context) {
+    val cur = _updateState.value
+    if (cur is AppUpdateUiState.NeedsInstallPermission && AppUpdateManager.canInstallUnknownApps(context)) {
+      _updateState.value = AppUpdateUiState.ReadyToInstall(cur.release, cur.apkFilePath)
+    }
   }
 
   fun setDashboardPeriod(period: DashboardPeriod) {
@@ -2137,6 +2262,7 @@ class NexoViewModel(
           pdfGenerator = container.pdfGenerator,
           imageStore = container.imageStore,
           licenseVault = container.licenseVault,
+          appUpdateManager = container.appUpdateManager,
         ) as T
       }
     }

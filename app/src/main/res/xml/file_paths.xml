@@ -5,4 +5,5 @@
     <cache-path name="camera_temp" path="camera_temp/" />
     <files-path name="product_images" path="product_images/" />
     <files-path name="qr_images" path="qr_images/" />
+    <cache-path name="apk_updates" path="updates/" />
 </paths>

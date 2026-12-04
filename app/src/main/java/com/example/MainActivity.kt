@@ -2,6 +2,8 @@ package com.example
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.Network
 import android.os.Build
 import android.os.Bundle
 import android.view.KeyEvent
@@ -43,6 +45,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -56,6 +59,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavDestination.Companion.hierarchy
@@ -64,9 +70,12 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.example.core.AppUpdateManager
+import com.example.core.AppUpdateUiState
 import com.example.core.LicenseStatus
 import com.example.ui.AuthGateState
 import com.example.ui.NexoViewModel
+import com.example.ui.components.AppUpdateDialog
 import com.example.ui.screens.AuditsScreen
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.DashboardScreen
@@ -80,6 +89,7 @@ import com.example.ui.screens.SalesScreen
 import com.example.ui.screens.ShiftCloseScreen
 import com.example.ui.theme.NexoContableTheme
 import kotlinx.coroutines.flow.collectLatest
+import java.io.File
 
 object NexoRoutes {
   const val DASHBOARD = "dashboard"
@@ -201,9 +211,47 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
   val scannedInventoryProduct by viewModel.scannedInventoryProduct.collectAsStateWithLifecycle()
   val scannedCloseProduct by viewModel.scannedCloseProduct.collectAsStateWithLifecycle()
   val scannedProductCode by viewModel.scannedProductCode.collectAsStateWithLifecycle()
+  val updateState by viewModel.updateState.collectAsStateWithLifecycle()
 
+  val rootContext = LocalContext.current
+  val lifecycleOwner = LocalLifecycleOwner.current
   val snackbarHostState = remember { SnackbarHostState() }
   var readOnlyBypassExpiredGate by remember { mutableStateOf(false) }
+  var autoLaunchedInstallerPath by remember { mutableStateOf<String?>(null) }
+
+  val launchApkInstaller: (String) -> Unit = { path ->
+    runCatching {
+      val intent = AppUpdateManager.createInstallApkIntent(rootContext, File(path))
+      rootContext.startActivity(intent)
+    }.onFailure { err ->
+      viewModel.notifyMessage(err.message ?: "No se pudo abrir el instalador de Android.")
+    }
+  }
+
+  LaunchedEffect(updateState) {
+    when (val cur = updateState) {
+      is AppUpdateUiState.ReadyToInstall -> {
+        if (autoLaunchedInstallerPath != cur.apkFilePath) {
+          autoLaunchedInstallerPath = cur.apkFilePath
+          launchApkInstaller(cur.apkFilePath)
+        }
+      }
+      AppUpdateUiState.Idle -> autoLaunchedInstallerPath = null
+      else -> Unit
+    }
+  }
+
+  DisposableEffect(lifecycleOwner, rootContext) {
+    val observer = LifecycleEventObserver { _, event ->
+      if (event == Lifecycle.Event.ON_RESUME) {
+        viewModel.recheckInstallPermissionAndProceed(rootContext)
+      }
+    }
+    lifecycleOwner.lifecycle.addObserver(observer)
+    onDispose {
+      lifecycleOwner.lifecycle.removeObserver(observer)
+    }
+  }
 
   LaunchedEffect(state.licenseStatus.canWrite) {
     if (state.licenseStatus.canWrite) {
@@ -275,6 +323,30 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
           state.alertPrefsState,
         ) {
           viewModel.syncSystemNotifications(appContext)
+        }
+        LaunchedEffect(auth.username) {
+          viewModel.checkAppUpdateIfNeeded(appContext)
+          while (true) {
+            kotlinx.coroutines.delay(AppUpdateManager.RECHECK_INTERVAL_MS)
+            viewModel.checkAppUpdateIfNeeded(appContext)
+          }
+        }
+        DisposableEffect(auth.username, appContext) {
+          val cm = appContext.getSystemService(ConnectivityManager::class.java)
+          val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+              viewModel.checkAppUpdateIfNeeded(appContext)
+            }
+          }
+          val registered = runCatching {
+            cm?.registerDefaultNetworkCallback(callback)
+            cm != null
+          }.getOrDefault(false)
+          onDispose {
+            if (registered) {
+              runCatching { cm?.unregisterNetworkCallback(callback) }
+            }
+          }
         }
 
         var inventoryFilterMode by remember { mutableStateOf(InventoryFilterMode.ALL) }
@@ -606,4 +678,19 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
       }
     }
   }
+
+  AppUpdateDialog(
+    updateState = updateState,
+    onStartDownload = { viewModel.startApkUpdateDownload(rootContext) },
+    onCancelDownload = viewModel::cancelApkUpdateDownload,
+    onPostpone = viewModel::postponeApkUpdate,
+    onOpenInstallPermissionSettings = {
+      runCatching {
+        rootContext.startActivity(AppUpdateManager.createUnknownSourcesSettingsIntent(rootContext))
+      }.onFailure {
+        viewModel.notifyMessage("Abre Ajustes > Aplicaciones > Nexo Contable para permitir fuentes desconocidas.")
+      }
+    },
+    onLaunchInstaller = launchApkInstaller,
+  )
 }

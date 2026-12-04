@@ -1,6 +1,7 @@
 package com.example
 
 import android.app.Application
+import com.example.core.AppUpdateManager
 import com.example.core.LicenseCodeVault
 import com.example.core.LicenseVerifier
 import com.example.core.LocalImageStore
@@ -21,6 +22,7 @@ class AppContainer(application: Application) {
   }
   val backupManager: BackupManager by lazy { BackupManager(database, imageStore, application) }
   val pdfGenerator: PdfGenerator by lazy { PdfGenerator(application) }
+  val appUpdateManager: AppUpdateManager by lazy { AppUpdateManager() }
 }
 
 class NexoApplication : Application() {

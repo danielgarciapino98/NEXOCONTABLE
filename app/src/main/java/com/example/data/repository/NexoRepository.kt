@@ -2140,4 +2140,15 @@ class NexoRepository(
     ensureWriteLicenseAllowed()
     paymentAccountDao.deleteById(id)
   }
+
+  suspend fun getUpdateCheckPrefs() = sessionPreferences.getUpdateCheckPrefs()
+
+  suspend fun recordSuccessfulUpdateCheck(timestampMs: Long, etag: String?) =
+    sessionPreferences.recordSuccessfulUpdateCheck(timestampMs, etag)
+
+  suspend fun markUpdateVersionNotified(versionCode: Int) =
+    sessionPreferences.markUpdateVersionNotified(versionCode)
+
+  suspend fun markUpdateVersionPostponed(versionCode: Int) =
+    sessionPreferences.markUpdateVersionPostponed(versionCode)
 }
