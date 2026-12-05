@@ -514,6 +514,74 @@ class ExampleRobolectricTest {
     }
     composeTestRule.onNodeWithText("Pago electricidad").assertIsDisplayed()
   }
+
+  @Test
+  fun `seller UI hides admin tabs and shift close, keeps business header readable, and gates discounts behind admin PIN`() {
+    val app = ApplicationProvider.getApplicationContext<NexoApplication>()
+    runBlocking {
+      app.container.repository.setupBusinessAndAdmin(
+        businessName = "Supermercado La Estrella Dorada",
+        ownerName = "Laura",
+        username = "admin",
+        password = "1234",
+        currencyCode = "CUP",
+        currencySymbol = "CUP ",
+        initialCashCents = 0L,
+      ).getOrThrow()
+      app.container.repository.createSellerUser("Carlos Vendedor", "carlos", "5555").getOrThrow()
+      app.container.repository.openShift(0L, "Turno mañana", "carlos").getOrThrow()
+      app.container.repository.saveProduct(null, "SEL-UI-1", "Agua Mineral", "", "Bebidas", 500L, 1_000L, 5.0, 1.0, performedBy = "admin").getOrThrow()
+      app.container.repository.login("carlos", "5555").getOrThrow()
+    }
+
+    val viewModel = com.example.ui.NexoViewModel(
+      repository = app.container.repository,
+      backupManager = app.container.backupManager,
+      pdfGenerator = app.container.pdfGenerator,
+      imageStore = app.container.imageStore,
+    )
+
+    composeTestRule.setContent {
+      com.example.ui.theme.NexoContableTheme {
+        NexoContableRoot(viewModel = viewModel)
+      }
+    }
+
+    composeTestRule.waitUntil(timeoutMillis = 10_000) {
+      composeTestRule.onAllNodesWithTag("dashboard_business_name").fetchSemanticsNodes().isNotEmpty()
+    }
+    composeTestRule.waitForIdle()
+
+    // Business name & active seller user are clearly displayed; admin-only elements are hidden
+    composeTestRule.onNodeWithTag("dashboard_business_name").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("dashboard_active_user").assertIsDisplayed()
+    assertTrue(composeTestRule.onAllNodesWithTag("nav_inventory").fetchSemanticsNodes().isEmpty())
+    assertTrue(composeTestRule.onAllNodesWithTag("nav_management").fetchSemanticsNodes().isEmpty())
+    assertTrue(composeTestRule.onAllNodesWithTag("dashboard_close_shift_button").fetchSemanticsNodes().isEmpty())
+    assertTrue(composeTestRule.onAllNodesWithTag("dashboard_license_pill").fetchSemanticsNodes().isEmpty())
+    assertTrue(composeTestRule.onAllNodesWithTag("dashboard_reports_button").fetchSemanticsNodes().isEmpty())
+
+    // Navigate to Sales -> add item -> checkout -> discount requires Admin PIN
+    composeTestRule.onNodeWithTag("nav_sales").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("add_to_cart_SEL-UI-1").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("pos_checkout_button").performClick()
+    composeTestRule.waitUntil(timeoutMillis = 5_000) {
+      composeTestRule.onAllNodesWithTag("checkout_authorize_discount_button").fetchSemanticsNodes().isNotEmpty()
+    }
+    assertTrue(composeTestRule.onAllNodesWithTag("checkout_discount_input").fetchSemanticsNodes().isEmpty())
+    composeTestRule.onNodeWithTag("checkout_authorize_discount_button").performScrollTo().performClick()
+    composeTestRule.waitUntil(timeoutMillis = 5_000) {
+      composeTestRule.onAllNodesWithTag("admin_auth_password_input").fetchSemanticsNodes().isNotEmpty()
+    }
+    composeTestRule.onNodeWithTag("admin_auth_password_input").performTextInput("1234")
+    composeTestRule.onNodeWithTag("admin_auth_confirm_button").performClick()
+    composeTestRule.waitUntil(timeoutMillis = 5_000) {
+      composeTestRule.onAllNodesWithTag("checkout_discount_input").fetchSemanticsNodes().isNotEmpty()
+    }
+    composeTestRule.onNodeWithTag("checkout_discount_input").assertIsDisplayed()
+  }
 }
 
 

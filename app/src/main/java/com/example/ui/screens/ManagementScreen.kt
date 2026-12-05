@@ -35,6 +35,7 @@ import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material.icons.outlined.PersonAdd
 import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Shield
@@ -78,6 +79,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.core.Formatters
 import com.example.core.LegalContent
@@ -131,29 +133,38 @@ fun ManagementScreen(
   ) -> Unit,
   onChangePassword: (currentPwd: String, newPwd: String, onDone: () -> Unit) -> Unit,
   onVerifyAdminPassword: suspend (String) -> Boolean,
+  onCreateSeller: (displayName: String, username: String, password: String, onDone: () -> Unit) -> Unit = { _, _, _, cb -> cb() },
+  onSetUserActive: (userId: Long, active: Boolean) -> Unit = { _, _ -> },
+  onResetUserPassword: (userId: Long, newPassword: String, onDone: () -> Unit) -> Unit = { _, _, cb -> cb() },
   onLogout: () -> Unit,
 ) {
-  var selectedTab by remember(initialSubTab) { mutableIntStateOf(initialSubTab.coerceIn(0, 2)) }
+  var selectedTab by remember(initialSubTab) { mutableIntStateOf(initialSubTab.coerceIn(0, 3)) }
 
   Column(modifier = Modifier.fillMaxSize()) {
     TabRow(selectedTabIndex = selectedTab) {
       Tab(
         selected = selectedTab == 0,
         onClick = { selectedTab = 0 },
-        text = { Text("Respaldo") },
+        text = { Text("Respaldo", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
         modifier = Modifier.testTag("mgmt_tab_backup"),
       )
       Tab(
         selected = selectedTab == 1,
         onClick = { selectedTab = 1 },
-        text = { Text("Licencia") },
+        text = { Text("Licencia", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
         modifier = Modifier.testTag("mgmt_tab_license"),
       )
       Tab(
         selected = selectedTab == 2,
         onClick = { selectedTab = 2 },
-        text = { Text("Config.") },
+        text = { Text("Config.", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
         modifier = Modifier.testTag("mgmt_tab_settings"),
+      )
+      Tab(
+        selected = selectedTab == 3,
+        onClick = { selectedTab = 3 },
+        text = { Text("Usuarios", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
+        modifier = Modifier.testTag("mgmt_tab_users"),
       )
     }
 
@@ -192,6 +203,13 @@ fun ManagementScreen(
         onSaveSettings = onSaveSettings,
         onChangePassword = onChangePassword,
         onLogout = onLogout,
+      )
+      3 -> UsersManagementTab(
+        state = state,
+        isBusy = isBusy,
+        onCreateSeller = onCreateSeller,
+        onSetUserActive = onSetUserActive,
+        onResetUserPassword = onResetUserPassword,
       )
     }
   }
@@ -1223,6 +1241,240 @@ private fun SettingsTab(
         }) { Text("Imprimir") }
       },
       dismissButton = { TextButton(onClick = { showTestPreview = false }) { Text("Cancelar") } },
+    )
+  }
+}
+
+@Composable
+private fun UsersManagementTab(
+  state: NexoAppState,
+  isBusy: Boolean,
+  onCreateSeller: (displayName: String, username: String, password: String, onDone: () -> Unit) -> Unit,
+  onSetUserActive: (userId: Long, active: Boolean) -> Unit,
+  onResetUserPassword: (userId: Long, newPassword: String, onDone: () -> Unit) -> Unit,
+) {
+  val nexo = LocalNexoColors.current
+  var showNewSellerDialog by remember { mutableStateOf(false) }
+  var resetTarget by remember { mutableStateOf<com.example.data.local.UserAccountEntity?>(null) }
+
+  LazyColumn(
+    modifier = Modifier.fillMaxSize().testTag("mgmt_users_list"),
+    contentPadding = PaddingValues(16.dp),
+    verticalArrangement = Arrangement.spacedBy(12.dp),
+  ) {
+    item {
+      Card(
+        shape = MaterialTheme.shapes.medium,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, nexo.cardBorder),
+      ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Outlined.PersonAdd, contentDescription = null, tint = nexo.mediumBlue)
+            Spacer(Modifier.width(8.dp))
+            Text("Cuentas de Vendedores", style = MaterialTheme.typography.titleMedium)
+          }
+          Text(
+            text = "Los vendedores pueden abrir turno, vender, aplicar corte rápido, procesar devoluciones y registrar gastos del turno, sin ver costos, ganancias ni cerrar turno.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          Button(
+            onClick = { showNewSellerDialog = true },
+            enabled = !isBusy && state.licenseStatus.canWrite,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("users_new_seller_button"),
+          ) {
+            Icon(Icons.Outlined.PersonAdd, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("Crear vendedor")
+          }
+        }
+      }
+    }
+
+    state.users.forEach { user ->
+      val isAdmin = user.role.equals("ADMIN", ignoreCase = true)
+      item(key = user.id) {
+        Card(
+          shape = MaterialTheme.shapes.medium,
+          colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+          border = BorderStroke(1.dp, nexo.cardBorder),
+          modifier = Modifier.testTag("user_card_${user.username}"),
+        ) {
+          Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Column(modifier = Modifier.weight(1f)) {
+                Text(
+                  text = user.displayName,
+                  style = MaterialTheme.typography.titleSmall,
+                  fontWeight = FontWeight.Bold,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                  text = "Usuario: ${user.username}",
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+              Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                StatusPill(
+                  text = if (isAdmin) "Administrador" else "Vendedor",
+                  color = if (isAdmin) Color(0xFF064E3B) else nexo.navy,
+                  containerColor = if (isAdmin) nexo.profitContainer else Color(0xFFE0E7FF),
+                )
+                StatusPill(
+                  text = if (user.isActive) "Activo" else "Inactivo",
+                  color = if (user.isActive) nexo.profit else nexo.loss,
+                  containerColor = if (user.isActive) nexo.profitContainer else nexo.lossContainer,
+                )
+              }
+            }
+            if (!isAdmin) {
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+              ) {
+                OutlinedButton(
+                  onClick = { onSetUserActive(user.id, !user.isActive) },
+                  enabled = !isBusy,
+                  modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("user_toggle_active_${user.username}"),
+                ) {
+                  Text(if (user.isActive) "Desactivar" else "Reactivar", maxLines = 1, softWrap = false)
+                }
+                OutlinedButton(
+                  onClick = { resetTarget = user },
+                  enabled = !isBusy,
+                  modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("user_reset_password_${user.username}"),
+                ) {
+                  Text("Cambiar PIN", maxLines = 1, softWrap = false)
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  if (showNewSellerDialog) {
+    var displayName by remember { mutableStateOf("") }
+    var username by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var confirmPassword by remember { mutableStateOf("") }
+    var err by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+      onDismissRequest = { showNewSellerDialog = false },
+      title = { Text("Crear Vendedor") },
+      text = {
+        Column(
+          modifier = Modifier.verticalScroll(rememberScrollState()),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          OutlinedTextField(
+            value = displayName,
+            onValueChange = { displayName = it; err = null },
+            label = { Text("Nombre del vendedor") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().testTag("seller_display_name_input"),
+          )
+          OutlinedTextField(
+            value = username,
+            onValueChange = { username = it; err = null },
+            label = { Text("Usuario de acceso") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().testTag("seller_username_input"),
+          )
+          OutlinedTextField(
+            value = password,
+            onValueChange = { password = it; err = null },
+            label = { Text("Contraseña o PIN (mín. 4)") },
+            visualTransformation = PasswordVisualTransformation(),
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().testTag("seller_password_input"),
+          )
+          OutlinedTextField(
+            value = confirmPassword,
+            onValueChange = { confirmPassword = it; err = null },
+            label = { Text("Confirmar contraseña o PIN") },
+            visualTransformation = PasswordVisualTransformation(),
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().testTag("seller_confirm_password_input"),
+          )
+          if (err != null) {
+            Text(err!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+          }
+        }
+      },
+      confirmButton = {
+        Button(
+          onClick = {
+            when {
+              displayName.isBlank() -> err = "Ingresa el nombre del vendedor."
+              username.trim().length < 3 -> err = "El usuario debe tener al menos 3 caracteres."
+              password.length < 4 -> err = "La contraseña o PIN debe tener al menos 4 caracteres."
+              password != confirmPassword -> err = "Las contraseñas no coinciden."
+              else -> onCreateSeller(displayName, username, password) { showNewSellerDialog = false }
+            }
+          },
+          enabled = !isBusy,
+          modifier = Modifier.testTag("seller_save_button"),
+        ) { Text("Crear") }
+      },
+      dismissButton = { TextButton(onClick = { showNewSellerDialog = false }) { Text("Cancelar") } },
+    )
+  }
+
+  resetTarget?.let { target ->
+    var newPwd by remember(target.id) { mutableStateOf("") }
+    var confirmPwd by remember(target.id) { mutableStateOf("") }
+    var err by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+      onDismissRequest = { resetTarget = null },
+      title = { Text("Cambiar PIN: ${target.displayName}") },
+      text = {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          OutlinedTextField(
+            value = newPwd,
+            onValueChange = { newPwd = it; err = null },
+            label = { Text("Nueva contraseña / PIN (mín. 4)") },
+            visualTransformation = PasswordVisualTransformation(),
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().testTag("reset_password_input"),
+          )
+          OutlinedTextField(
+            value = confirmPwd,
+            onValueChange = { confirmPwd = it; err = null },
+            label = { Text("Confirmar contraseña / PIN") },
+            visualTransformation = PasswordVisualTransformation(),
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+          )
+          if (err != null) {
+            Text(err!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+          }
+        }
+      },
+      confirmButton = {
+        Button(
+          onClick = {
+            when {
+              newPwd.length < 4 -> err = "Mínimo 4 caracteres."
+              newPwd != confirmPwd -> err = "Las contraseñas no coinciden."
+              else -> onResetUserPassword(target.id, newPwd) { resetTarget = null }
+            }
+          },
+          enabled = !isBusy,
+          modifier = Modifier.testTag("reset_password_confirm_button"),
+        ) { Text("Guardar") }
+      },
+      dismissButton = { TextButton(onClick = { resetTarget = null }) { Text("Cancelar") } },
     )
   }
 }

@@ -354,6 +354,28 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
         var auditsInitialTab by remember { mutableIntStateOf(0) }
         var externalNewProductCode by remember { mutableStateOf<String?>(null) }
 
+        val visibleNavItems = remember(auth.isSeller) {
+          if (auth.isSeller) {
+            listOf(
+              NavItem(NexoRoutes.DASHBOARD, "Inicio", Icons.Filled.Home, Icons.Outlined.Home, "nav_dashboard"),
+              NavItem(NexoRoutes.SALES, "Ventas", Icons.Filled.PointOfSale, Icons.Outlined.PointOfSale, "nav_sales"),
+              NavItem(NexoRoutes.FINANCE, "Gastos", Icons.Filled.AccountBalanceWallet, Icons.Outlined.AccountBalanceWallet, "nav_finance"),
+            )
+          } else {
+            NAV_ITEMS
+          }
+        }
+
+        LaunchedEffect(auth.isSeller, currentDestination?.route) {
+          val route = currentDestination?.route
+          if (auth.isSeller && route != null && route !in setOf(NexoRoutes.DASHBOARD, NexoRoutes.SALES, NexoRoutes.FINANCE)) {
+            navController.navigate(NexoRoutes.DASHBOARD) {
+              popUpTo(navController.graph.findStartDestination().id) { inclusive = false }
+              launchSingleTop = true
+            }
+          }
+        }
+
         val navigateSingleTop: (String) -> Unit = { route ->
           navController.navigate(route) {
             popUpTo(navController.graph.findStartDestination().id) {
@@ -373,10 +395,10 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
             bottomBar = {
               if (!useRail && !isAuditsRoute) {
                 NavigationBar {
-                  val bottomItems = NAV_ITEMS.filterNot { it.route == NexoRoutes.REPORTS }
+                  val bottomItems = visibleNavItems.filterNot { it.route == NexoRoutes.REPORTS }
                   bottomItems.forEach { item ->
                     val selected = currentDestination?.hierarchy?.any {
-                      it.route == item.route || (item.route == NexoRoutes.MANAGEMENT && currentDestination.route == NexoRoutes.REPORTS)
+                      it.route == item.route || (!auth.isSeller && item.route == NexoRoutes.MANAGEMENT && currentDestination.route == NexoRoutes.REPORTS)
                     } == true
                     NavigationBarItem(
                       selected = selected,
@@ -412,7 +434,7 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
             ) {
               if (useRail && !isAuditsRoute) {
                 NavigationRail {
-                  NAV_ITEMS.forEach { item ->
+                  visibleNavItems.forEach { item ->
                     val selected = currentDestination?.hierarchy?.any { it.route == item.route } == true
                     NavigationRailItem(
                       selected = selected,
@@ -472,6 +494,8 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
                     onDismissLowStockAlert = viewModel::dismissLowStockAlert,
                     onDismissAllAlerts = viewModel::dismissAllDashboardAlerts,
                     onEnableSystemNotifications = viewModel::setSystemNotificationsEnabled,
+                    onNavigateToSales = { navigateSingleTop(NexoRoutes.SALES) },
+                    onNavigateToExpenses = { navigateSingleTop(NexoRoutes.FINANCE) },
                     onLogout = {
                       readOnlyBypassExpiredGate = false
                       viewModel.logout()
@@ -503,18 +527,22 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
                     onPrintReceiptPdf = viewModel::printReceiptPdf,
                     onPrintTicket = viewModel::printTicket,
                     onBarcodeNotFoundCreateProduct = { code ->
-                      externalNewProductCode = code
-                      inventoryFilterMode = InventoryFilterMode.ALL
-                      navigateSingleTop(NexoRoutes.INVENTORY)
+                      if (!auth.isSeller) {
+                        externalNewProductCode = code
+                        inventoryFilterMode = InventoryFilterMode.ALL
+                        navigateSingleTop(NexoRoutes.INVENTORY)
+                      }
                     },
                     onMessage = viewModel::notifyMessage,
                     activeShift = activeShift,
                     onProcessSaleReturn = viewModel::processSaleReturn,
                     onPrintPartialCut = viewModel::printPartialCutTicket,
+                    onVerifyAdminPassword = viewModel::verifyAdminPassword,
                   )
                 }
 
                 composable(NexoRoutes.INVENTORY) {
+                  if (!auth.isSeller) {
                   InventoryScreen(
                     state = state,
                     isBusy = isBusy,
@@ -545,6 +573,7 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
                     onSetProductActive = viewModel::setProductActive,
                     onMessage = viewModel::notifyMessage,
                   )
+                  }
                 }
 
                 composable(NexoRoutes.FINANCE) {
@@ -590,86 +619,97 @@ fun NexoContableRoot(viewModel: NexoViewModel) {
                 }
 
                 composable(NexoRoutes.REPORTS) {
-                  ReportsScreen(
-                    state = state,
-                    isBusy = isBusy,
-                    buildPayload = viewModel::buildReportPayload,
-                    onSharePdf = viewModel::shareReportPdf,
-                    onSavePdfToUri = viewModel::saveReportPdfToUri,
-                    onPrintPdf = viewModel::printReportPdf,
-                  )
+                  if (!auth.isSeller) {
+                    ReportsScreen(
+                      state = state,
+                      isBusy = isBusy,
+                      buildPayload = viewModel::buildReportPayload,
+                      onSharePdf = viewModel::shareReportPdf,
+                      onSavePdfToUri = viewModel::saveReportPdfToUri,
+                      onPrintPdf = viewModel::printReportPdf,
+                    )
+                  }
                 }
 
                 composable(NexoRoutes.MANAGEMENT) {
-                  ManagementScreen(
-                    state = state,
-                    isBusy = isBusy,
-                    initialSubTab = managementSubTab,
-                    pendingBackupPreview = pendingBackupPreview,
-                    onOpenReports = { navController.navigate(NexoRoutes.REPORTS) },
-                    onExportBackup = viewModel::exportBackupToUri,
-                    onInspectBackup = viewModel::inspectBackupUri,
-                    onCancelBackupRestore = viewModel::cancelBackupRestore,
-                    onConfirmBackupRestore = viewModel::confirmBackupRestore,
-                    reserve = licenseReserve,
-                    onRequestLicenseCode = viewModel::requestLicenseCode,
-                    onActivateLicenseCode = viewModel::activateLicenseCode,
-                    printerMac = printerMac,
-                    printerPaperWidthMm = printerPaperWidthMm,
-                    printerEncoding = printerEncoding,
-                    onSelectPrinter = viewModel::setTicketPrinterMac,
-                    onSelectPrinterPaperWidthMm = viewModel::setPrinterPaperWidthMm,
-                    onSelectPrinterEncoding = viewModel::setPrinterEncoding,
-                    onPrintTestTicket = viewModel::printTestTicket,
-                    systemNotificationsEnabled = state.systemNotificationsEnabled,
-                    onToggleSystemNotifications = viewModel::setSystemNotificationsEnabled,
-                    onSaveSettings = viewModel::updateBusinessSettings,
-                    onChangePassword = viewModel::changePassword,
-                    onVerifyAdminPassword = viewModel::verifyAdminPassword,
-                    onLogout = {
-                      readOnlyBypassExpiredGate = false
-                      viewModel.logout()
-                    },
-                  )
+                  if (!auth.isSeller) {
+                    ManagementScreen(
+                      state = state,
+                      isBusy = isBusy,
+                      initialSubTab = managementSubTab,
+                      pendingBackupPreview = pendingBackupPreview,
+                      onOpenReports = { navController.navigate(NexoRoutes.REPORTS) },
+                      onExportBackup = viewModel::exportBackupToUri,
+                      onInspectBackup = viewModel::inspectBackupUri,
+                      onCancelBackupRestore = viewModel::cancelBackupRestore,
+                      onConfirmBackupRestore = viewModel::confirmBackupRestore,
+                      reserve = licenseReserve,
+                      onRequestLicenseCode = viewModel::requestLicenseCode,
+                      onActivateLicenseCode = viewModel::activateLicenseCode,
+                      printerMac = printerMac,
+                      printerPaperWidthMm = printerPaperWidthMm,
+                      printerEncoding = printerEncoding,
+                      onSelectPrinter = viewModel::setTicketPrinterMac,
+                      onSelectPrinterPaperWidthMm = viewModel::setPrinterPaperWidthMm,
+                      onSelectPrinterEncoding = viewModel::setPrinterEncoding,
+                      onPrintTestTicket = viewModel::printTestTicket,
+                      systemNotificationsEnabled = state.systemNotificationsEnabled,
+                      onToggleSystemNotifications = viewModel::setSystemNotificationsEnabled,
+                      onSaveSettings = viewModel::updateBusinessSettings,
+                      onChangePassword = viewModel::changePassword,
+                      onVerifyAdminPassword = viewModel::verifyAdminPassword,
+                      onCreateSeller = viewModel::createSellerUser,
+                      onSetUserActive = viewModel::setUserActive,
+                      onResetUserPassword = viewModel::resetUserPassword,
+                      onLogout = {
+                        readOnlyBypassExpiredGate = false
+                        viewModel.logout()
+                      },
+                    )
+                  }
                 }
 
                 composable(NexoRoutes.AUDITS) {
-                  AuditsScreen(
-                    state = state,
-                    isBusy = isBusy,
-                    initialTab = auditsInitialTab,
-                    onBack = { navController.popBackStack() },
-                    onComputeCashSnapshot = viewModel::computeCashAuditSnapshot,
-                    onSaveCashDenomination = viewModel::saveCashDenomination,
-                    onDeleteCashDenomination = viewModel::deleteCashDenomination,
-                    onSaveCashAudit = viewModel::saveCashAudit,
-                    onBuildInventoryAuditDraft = viewModel::buildInventoryAuditDraft,
-                    onSaveInventoryAudit = viewModel::saveInventoryAudit,
-                    onSaveQrImageUri = viewModel::saveQrImageFromUri,
-                    onSavePaymentAccount = viewModel::savePaymentAccount,
-                    onDeletePaymentAccount = viewModel::deletePaymentAccount,
-                  )
+                  if (!auth.isSeller) {
+                    AuditsScreen(
+                      state = state,
+                      isBusy = isBusy,
+                      initialTab = auditsInitialTab,
+                      onBack = { navController.popBackStack() },
+                      onComputeCashSnapshot = viewModel::computeCashAuditSnapshot,
+                      onSaveCashDenomination = viewModel::saveCashDenomination,
+                      onDeleteCashDenomination = viewModel::deleteCashDenomination,
+                      onSaveCashAudit = viewModel::saveCashAudit,
+                      onBuildInventoryAuditDraft = viewModel::buildInventoryAuditDraft,
+                      onSaveInventoryAudit = viewModel::saveInventoryAudit,
+                      onSaveQrImageUri = viewModel::saveQrImageFromUri,
+                      onSavePaymentAccount = viewModel::savePaymentAccount,
+                      onDeletePaymentAccount = viewModel::deletePaymentAccount,
+                    )
+                  }
                 }
                 composable(NexoRoutes.SHIFT_CLOSE) {
-                  ShiftCloseScreen(
-                    state = state,
-                    isBusy = isBusy,
-                    activeShift = activeShift,
-                    workShifts = workShifts,
-                    printerPaperWidthMm = printerPaperWidthMm,
-                    scannedProduct = scannedCloseProduct,
-                    onClearScannedProduct = viewModel::clearScannedCloseProduct,
-                    onScanResult = viewModel::handleHardwareScan,
-                    onRecordExpense = viewModel::recordExpense,
-                    onAdjustStock = viewModel::adjustStock,
-                    onRecordWriteOff = viewModel::recordShiftWriteOff,
-                    onDownloadPdf = viewModel::saveShiftPdfToUri,
-                    onBack = { navController.popBackStack() },
-                    onCloseShift = viewModel::closeShift,
-                    onReopenShift = viewModel::reopenLastShift,
-                    onPrintTicket = viewModel::printShiftTicket,
-                    onSharePdf = viewModel::shareShiftPdf,
-                  )
+                  if (!auth.isSeller) {
+                    ShiftCloseScreen(
+                      state = state,
+                      isBusy = isBusy,
+                      activeShift = activeShift,
+                      workShifts = workShifts,
+                      printerPaperWidthMm = printerPaperWidthMm,
+                      scannedProduct = scannedCloseProduct,
+                      onClearScannedProduct = viewModel::clearScannedCloseProduct,
+                      onScanResult = viewModel::handleHardwareScan,
+                      onRecordExpense = viewModel::recordExpense,
+                      onAdjustStock = viewModel::adjustStock,
+                      onRecordWriteOff = viewModel::recordShiftWriteOff,
+                      onDownloadPdf = viewModel::saveShiftPdfToUri,
+                      onBack = { navController.popBackStack() },
+                      onCloseShift = viewModel::closeShift,
+                      onReopenShift = viewModel::reopenLastShift,
+                      onPrintTicket = viewModel::printShiftTicket,
+                      onSharePdf = viewModel::shareShiftPdf,
+                    )
+                  }
                 }
               }
             }

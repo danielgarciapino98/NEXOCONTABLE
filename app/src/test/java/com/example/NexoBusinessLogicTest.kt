@@ -2213,6 +2213,133 @@ class NexoBusinessLogicTest {
     val entryMovement = repository.movementsFlow.first().first { it.productId == prod.id && it.type == MovementType.ENTRY }
     assertEquals("Entrada manual de inventario", entryMovement.reason)
   }
+
+  @Test
+  fun `multi cart reconciliation removes depleted products and clamps partial stock after sale`() = runBlocking {
+    repository.setupBusinessAndAdmin("MultiCarrito", "Ana", "admin", "1234", "CUP", "CUP ", 0L).getOrThrow()
+    repository.login("admin", "1234").getOrThrow()
+    repository.openShift(0L, "", "admin").getOrThrow()
+    val acond = repository.saveProduct(null, "ACOND-1", "Acondicionador", "", "Cuidado", 500L, 1_000L, 1.0, 0.0, performedBy = "admin").getOrThrow()
+    val jabon = repository.saveProduct(null, "JAB-1", "Jabón", "", "Cuidado", 200L, 400L, 3.0, 0.0, performedBy = "admin").getOrThrow()
+
+    val vm = NexoViewModel(
+      repository = repository,
+      backupManager = backupManager,
+      pdfGenerator = pdfGenerator,
+      imageStore = imageStore,
+    )
+    waitUntilAppState(vm) {
+      it.products.size >= 2 && it.authState is com.example.ui.AuthGateState.Authenticated
+    }
+
+    // Add last unit of Acondicionador to Cart 1, then create Cart 2 and add same last unit + 3 Jabón
+    assertTrue(vm.addToSaleCart(acond, 1.0))
+    assertTrue(vm.addToSaleCart(jabon, 2.0))
+    vm.createSaleCart()
+    assertTrue(vm.addToSaleCart(acond, 1.0))
+    assertTrue(vm.addToSaleCart(jabon, 3.0))
+
+    // Switch back to Cart 1 and complete sale
+    vm.selectSaleCart(0)
+    var completed = false
+    vm.confirmSale(0L, PaymentMethod.CASH, 1_800L, "", "", null) { completed = true }
+    val saleDeadline = System.currentTimeMillis() + 5_000L
+    while (!completed && System.currentTimeMillis() < saleDeadline) {
+      org.robolectric.shadows.ShadowLooper.idleMainLooper()
+      kotlinx.coroutines.delay(15L)
+    }
+    assertTrue(completed)
+
+    // Cart 1 auto-closed upon checkout; Cart 2 (Cliente 2) must now have dropped Acondicionador (stock 0) and clamped Jabón from 3 -> 1
+    val cart2Items = vm.saleCartTabs.value.first { it.clientNumber == 2 }.items
+    assertFalse(cart2Items.any { it.product.id == acond.id })
+    val jabonInCart2 = cart2Items.firstOrNull { it.product.id == jabon.id }
+    assertNotNull(jabonInCart2)
+    assertEquals(1.0, jabonInCart2!!.quantity, 0.001)
+  }
+
+  @Test
+  fun `shift close cash-stock compensation evaluates at sale price and marks compensated cuadre`() = runBlocking {
+    repository.setupBusinessAndAdmin("Cuadre Compensado", "Ana", "admin", "1234", "CUP", "CUP ", 0L).getOrThrow()
+    val shId = repository.openShift(0L, "", "admin").getOrThrow()
+    val prod = repository.saveProduct(null, "CMP-1", "Refresco", "", "Bebidas", 500L, 1_000L, 5.0, 1.0, performedBy = "admin").getOrThrow()
+
+    // Physical count = 4 (-1 unit = -1000 cents at sale price), counted cash = +1000 cents -> compensated!
+    val eval = com.example.core.evaluateShiftCuadre(
+      cashDiffCents = 1_000L,
+      transferDiffCents = 0L,
+      stockValueCents = -1_000L,
+      valuationMethod = "SALE_PRICE",
+      excessUnits = 0.0,
+    )
+    assertEquals(com.example.core.ShiftCuadreStatus.COMPENSATED, eval.status)
+    assertEquals(0L, eval.netBalanceCents)
+
+    repository.closeShift(
+      shiftId = shId,
+      countedCashCents = 1_000L,
+      breakdownJson = "[]",
+      notes = "Venta sin registrar cubierta con efectivo",
+      username = "admin",
+      stockDifferenceCents = -1_000L,
+      reportedTransferCents = 0L,
+      stockAdjustments = listOf(com.example.data.repository.ShiftStockAdjustment(prod.id, 4.0)),
+    ).getOrThrow()
+
+    val closed = repository.getShift(shId)!!
+    val json = JSONObject(closed.summaryJson)
+    assertTrue(json.getBoolean("isCompensated"))
+    assertEquals(0L, json.getLong("netBalanceCents"))
+    assertEquals(4.0, db.productDao().getById(prod.id)!!.stock, 0.001)
+
+    val preview = TicketPrinter.shiftPreview(
+      shift = closed,
+      symbol = "CUP ",
+      dateFormat = "dd/MM/yyyy",
+      paperWidthMm = 58,
+      businessName = "Cuadre Compensado",
+    )
+    assertTrue(preview.contains("CUADRE COMPENSADO"))
+  }
+
+  @Test
+  fun `seller account creation, deactivation, login role, and permission restrictions work end-to-end`() = runBlocking {
+    repository.setupBusinessAndAdmin("Tienda Roles", "Ana", "admin", "1234", "CUP", "CUP ", 0L).getOrThrow()
+    val seller = repository.createSellerUser("Pedro Pérez", "pedro", "9999").getOrThrow()
+    assertEquals("SELLER", seller.role)
+    assertTrue(seller.isActive)
+
+    // Deactivated seller cannot log in
+    repository.setUserActive(seller.id, false).getOrThrow()
+    assertTrue(repository.login("pedro", "9999").isFailure)
+
+    // Reactivated seller can log in and reset password works
+    repository.setUserActive(seller.id, true).getOrThrow()
+    repository.resetUserPassword(seller.id, "8888").getOrThrow()
+    val loggedSeller = repository.login("pedro", "8888").getOrThrow()
+    assertEquals("SELLER", loggedSeller.role)
+
+    // Seller can open a shift, sell, and record expense
+    val prod = repository.saveProduct(null, "ROL-1", "Café", "", "Bebidas", 100L, 250L, 10.0, 1.0, performedBy = "admin").getOrThrow()
+    val shId = repository.openShift(0L, "", loggedSeller.username).getOrThrow()
+    val sale = repository.confirmSale(listOf(SaleCartLine(prod.id, 2.0)), 0L, PaymentMethod.CASH, 500L, "", loggedSeller.username).getOrThrow()
+    assertEquals(shId, sale.sale.shiftId)
+    val expId = repository.recordExpense(ExpenseCategory.OTHER, "Hielo", 100L, System.currentTimeMillis(), PaymentMethod.CASH, "", loggedSeller.username).getOrThrow()
+    val exp = db.expenseDao().getAll().first { it.id == expId }
+    assertEquals(shId, exp.shiftId)
+
+    // ViewModel blocks seller from closing shift or modifying settings
+    val vm = NexoViewModel(repository, backupManager, pdfGenerator, imageStore)
+    waitUntilAppState(vm) { it.isSeller }
+    assertTrue(vm.appState.value.isSeller)
+    var closeCalled = false
+    vm.closeShift(shId, 400L, "[]", "") { closeCalled = true }
+    org.robolectric.shadows.ShadowLooper.idleMainLooper()
+    kotlinx.coroutines.delay(150)
+    org.robolectric.shadows.ShadowLooper.idleMainLooper()
+    assertFalse(closeCalled)
+    assertNotNull(repository.activeShiftFlow.first())
+  }
 }
 
 

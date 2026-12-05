@@ -309,7 +309,7 @@ fun AuthScreen(
                         color = MaterialTheme.colorScheme.onSurface,
                       )
                       Text(
-                        text = "Administrador: ${authState.ownerName}",
+                        text = "Propietario: ${authState.ownerName}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                       )
@@ -325,7 +325,7 @@ fun AuthScreen(
                 OutlinedTextField(
                   value = username,
                   onValueChange = { username = it },
-                  label = { Text("Usuario administrador") },
+                  label = { Text("Usuario") },
                   leadingIcon = { Icon(Icons.Outlined.Person, contentDescription = null) },
                   singleLine = true,
                   modifier = Modifier.fillMaxWidth().testTag("login_username"),

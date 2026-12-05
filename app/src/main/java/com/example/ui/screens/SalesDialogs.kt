@@ -23,6 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Calculate
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Print
 import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.Remove
@@ -53,6 +54,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -77,9 +79,11 @@ import com.example.data.local.PaymentMethod
 import com.example.data.local.SaleWithItems
 import com.example.data.local.WorkShiftEntity
 import com.example.data.repository.SaleReturnLine
+import com.example.ui.components.AdminAuthDialog
 import com.example.ui.components.StatusPill
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalNexoColors
+import kotlinx.coroutines.launch
 import java.io.File
 import kotlin.math.abs
 import kotlin.math.roundToLong
@@ -92,6 +96,8 @@ fun CheckoutSaleDialog(
   paymentAccounts: List<PaymentAccountEntity>,
   cashDenominations: List<CashDenominationEntity> = emptyList(),
   isBusy: Boolean,
+  requireAdminForDiscount: Boolean = false,
+  onVerifyAdminPassword: suspend (String) -> Boolean = { false },
   onDismiss: () -> Unit,
   onConfirm: (
     discountCents: Long,
@@ -103,6 +109,7 @@ fun CheckoutSaleDialog(
   ) -> Unit,
 ) {
   val nexo = LocalNexoColors.current
+  val scope = rememberCoroutineScope()
   val hasTransfermovilAccounts = remember(paymentAccounts) {
     paymentAccounts.any { it.supportsTransfermovil }
   }
@@ -128,6 +135,9 @@ fun CheckoutSaleDialog(
   var notes by remember { mutableStateOf("") }
   var errorText by remember { mutableStateOf<String?>(null) }
   var showCashCounterDialog by remember { mutableStateOf(false) }
+  var discountAuthorized by remember(requireAdminForDiscount) { mutableStateOf(!requireAdminForDiscount) }
+  var showDiscountAuthDialog by remember { mutableStateOf(false) }
+  var discountAuthError by remember { mutableStateOf<String?>(null) }
 
   val eligibleAccounts = remember(paymentAccounts, selectedMethod) {
     when (selectedMethod) {
@@ -170,15 +180,33 @@ fun CheckoutSaleDialog(
           text = "Subtotal: ${Formatters.formatMoney(subtotalCents, currencySymbol)}",
           style = MaterialTheme.typography.bodyMedium,
         )
-        OutlinedTextField(
-          value = discountInput,
-          onValueChange = { discountInput = it; errorText = null },
-          label = { Text("Descuento") },
-          prefix = { Text(currencySymbol) },
-          keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-          singleLine = true,
-          modifier = Modifier.fillMaxWidth().testTag("checkout_discount_input"),
-        )
+        if (!requireAdminForDiscount || discountAuthorized) {
+          OutlinedTextField(
+            value = discountInput,
+            onValueChange = { discountInput = it; errorText = null },
+            label = { Text("Descuento") },
+            prefix = { Text(currencySymbol) },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().testTag("checkout_discount_input"),
+          )
+        } else {
+          OutlinedButton(
+            onClick = {
+              discountAuthError = null
+              showDiscountAuthDialog = true
+            },
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+            modifier = Modifier
+              .fillMaxWidth()
+              .heightIn(min = 48.dp)
+              .testTag("checkout_authorize_discount_button"),
+          ) {
+            Icon(Icons.Outlined.Lock, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("Aplicar descuento (requiere PIN de administrador)")
+          }
+        }
         Text(
           text = "TOTAL A COBRAR: ${Formatters.formatMoney(totalCents, currencySymbol)}",
           style = MaterialTheme.typography.titleMedium,
@@ -439,6 +467,27 @@ fun CheckoutSaleDialog(
       },
     )
   }
+
+  if (showDiscountAuthDialog) {
+    AdminAuthDialog(
+      title = "Autorizar descuento",
+      description = "El administrador debe ingresar su contraseña o PIN para habilitar el descuento en esta venta.",
+      errorText = discountAuthError,
+      onDismiss = { showDiscountAuthDialog = false },
+      onConfirmPassword = { pwd ->
+        scope.launch {
+          val ok = runCatching { onVerifyAdminPassword(pwd) }.getOrDefault(false)
+          if (ok) {
+            discountAuthorized = true
+            showDiscountAuthDialog = false
+            discountAuthError = null
+          } else {
+            discountAuthError = "Contraseña o PIN incorrecto."
+          }
+        }
+      },
+    )
+  }
 }
 
 @Composable
@@ -555,6 +604,7 @@ fun SaleReceiptDialog(
   onPrintTicket: () -> Unit,
   canRecordReturn: Boolean = false,
   onRequestReturn: () -> Unit = {},
+  hideProfit: Boolean = false,
 ) {
   val nexo = LocalNexoColors.current
   val s = saleWithItems.sale
@@ -653,11 +703,13 @@ fun SaleReceiptDialog(
             style = MaterialTheme.typography.bodySmall,
           )
         }
-        Text(
-          text = "Ganancia bruta neta: ${Formatters.formatMoney(s.netGrossProfitCents, sym)}",
-          style = MaterialTheme.typography.labelSmall,
-          color = if (s.netGrossProfitCents >= 0L) nexo.profit else nexo.loss,
-        )
+        if (!hideProfit) {
+          Text(
+            text = "Ganancia bruta neta: ${Formatters.formatMoney(s.netGrossProfitCents, sym)}",
+            style = MaterialTheme.typography.labelSmall,
+            color = if (s.netGrossProfitCents >= 0L) nexo.profit else nexo.loss,
+          )
+        }
         if (s.returnNotes.isNotBlank()) {
           HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
           Text("Historial de devoluciones:", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = nexo.loss)

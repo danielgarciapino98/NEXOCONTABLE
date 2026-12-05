@@ -1115,12 +1115,29 @@ class PdfGenerator(private val context: Context) {
         if (cashDiff < 0L) redColor else greenColor,
       ),
     )
+    val excessUnitsStored = json?.optDouble("excessUnits", 0.0) ?: 0.0
+    val cuadreEval = com.example.core.evaluateShiftCuadre(
+      cashDiffCents = cashDiff,
+      transferDiffCents = transferDiff,
+      stockValueCents = stockDiffCents,
+      valuationMethod = effectiveValuation,
+      excessUnits = excessUnitsStored,
+    )
+    val isCompensated = (json?.optBoolean("isCompensated", false) == true) || cuadreEval.isCompensated
     if (writeOffCents != 0L || stockDiffCents != 0L) {
       val labelSuffix = if (useSaleValuation) "(P. venta)" else "(Costo)"
       kpis += ReportKpi(
         "Impacto Bajas / Inv. $labelSuffix",
         Formatters.formatMoney(if (stockDiffCents != 0L) stockDiffCents else -writeOffCents, sym, includeSign = true),
-        if (writeOffCents > 0L || stockDiffCents < 0L) redColor else greenColor,
+        if (isCompensated) greenColor else if (writeOffCents > 0L || stockDiffCents < 0L) redColor else greenColor,
+      )
+    }
+    if (isCompensated || cashDiff != 0L || transferDiff != 0L || stockDiffCents != 0L) {
+      kpis += ReportKpi(
+        if (isCompensated) "Cuadre Compensado" else "Balance Neto Cuadre",
+        if (isCompensated) "Cuadrado (${Formatters.formatMoney(cuadreEval.netBalanceCents, sym)})"
+        else Formatters.formatMoney(cuadreEval.netBalanceCents, sym, includeSign = true),
+        if (isCompensated || cuadreEval.netBalanceCents >= 0L) greenColor else redColor,
       )
     }
 
@@ -1363,6 +1380,14 @@ class PdfGenerator(private val context: Context) {
         "Bajas y ajuste inventario",
         valuationDesc,
         Formatters.formatMoney(if (stockDiffCents != 0L) stockDiffCents else -writeOffCents, sym, includeSign = true),
+      )
+    }
+    if (isCompensated || cashDiff != 0L || transferDiff != 0L || stockDiffCents != 0L) {
+      summaryRows += listOf(
+        "(=) Balance neto del cuadre",
+        if (isCompensated) "Cuadrado por compensación (dinero extra cubre faltante a p. venta)"
+        else "Efectivo + transferencias + diferencia de inventario",
+        Formatters.formatMoney(cuadreEval.netBalanceCents, sym, includeSign = true),
       )
     }
     drawStyledTable(

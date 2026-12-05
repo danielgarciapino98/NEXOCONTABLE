@@ -49,10 +49,19 @@ interface UserAccountDao {
   fun observeUsers(): Flow<List<UserAccountEntity>>
 
   @Query("SELECT * FROM user_accounts ORDER BY id ASC")
+  fun observeAllUsers(): Flow<List<UserAccountEntity>>
+
+  @Query("SELECT * FROM user_accounts ORDER BY id ASC")
   suspend fun getAllUsers(): List<UserAccountEntity>
 
   @Query("SELECT * FROM user_accounts WHERE LOWER(username) = LOWER(:username) AND isActive = 1 LIMIT 1")
   suspend fun findByUsername(username: String): UserAccountEntity?
+
+  @Query("SELECT * FROM user_accounts WHERE LOWER(username) = LOWER(:username) LIMIT 1")
+  suspend fun findAnyByUsername(username: String): UserAccountEntity?
+
+  @Query("SELECT * FROM user_accounts WHERE id = :id LIMIT 1")
+  suspend fun getById(id: Long): UserAccountEntity?
 
   @Query("SELECT * FROM user_accounts WHERE role = 'ADMIN' AND isActive = 1 ORDER BY id ASC LIMIT 1")
   suspend fun getPrimaryAdmin(): UserAccountEntity?

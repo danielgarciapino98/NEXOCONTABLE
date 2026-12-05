@@ -136,8 +136,10 @@ fun SalesScreen(
     onDone: () -> Unit,
   ) -> Unit = { _, _, _, _, _ -> },
   onPrintPartialCut: (PartialCutDraft) -> Unit = {},
+  onVerifyAdminPassword: suspend (String) -> Boolean = { false },
 ) {
   val nexo = LocalNexoColors.current
+  val isSeller = state.isSeller
   val sym = state.config?.currencySymbol ?: "CUP "
   val df = state.config?.dateFormatPattern ?: "dd/MM/yyyy"
   val canWrite = state.licenseStatus.canWrite
@@ -196,6 +198,11 @@ fun SalesScreen(
     cart.sumOf { (it.product.costPriceCents.toDouble() * it.quantity).roundToLong() }
   }
 
+  val visibleSales = remember(state.sales, isSeller, activeShift?.id) {
+    if (!isSeller) state.sales
+    else activeShift?.let { sh -> state.sales.filter { it.sale.shiftId == sh.id } }.orEmpty()
+  }
+
   Column(modifier = Modifier.fillMaxSize()) {
     TabRow(selectedTabIndex = selectedTab) {
       Tab(
@@ -207,7 +214,7 @@ fun SalesScreen(
       Tab(
         selected = selectedTab == 1,
         onClick = { selectedTab = 1 },
-        text = { Text("Historial (${state.sales.size})") },
+        text = { Text("Historial (${visibleSales.size})") },
         modifier = Modifier.testTag("sales_tab_history"),
       )
     }
@@ -495,16 +502,20 @@ fun SalesScreen(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
       ) {
-        if (state.sales.isEmpty()) {
+        if (visibleSales.isEmpty()) {
           item {
             EmptyStateCard(
               icon = Icons.Outlined.ReceiptLong,
               title = "Sin ventas registradas",
-              description = "Las ventas confirmadas y sus comprobantes aparecerán aquí.",
+              description = if (isSeller) {
+                "Las ventas del turno actual aparecerán aquí para consultar o devolver."
+              } else {
+                "Las ventas confirmadas y sus comprobantes aparecerán aquí."
+              },
             )
           }
         } else {
-          items(state.sales, key = { it.sale.id }) { saleWithItems ->
+          items(visibleSales, key = { it.sale.id }) { saleWithItems ->
             val s = saleWithItems.sale
             val saleSym = s.currencySymbol.ifBlank { sym }
             Card(
@@ -567,11 +578,13 @@ fun SalesScreen(
                     }
                   }
                 }
-                Text(
-                  text = "Costo: ${Formatters.formatMoney(s.netCostCents, saleSym)}  •  Ganancia bruta: ${Formatters.formatMoney(s.netGrossProfitCents, saleSym)}",
-                  style = MaterialTheme.typography.labelSmall,
-                  color = if (s.netGrossProfitCents >= 0L) nexo.profit else nexo.loss,
-                )
+                if (!isSeller) {
+                  Text(
+                    text = "Costo: ${Formatters.formatMoney(s.netCostCents, saleSym)}  •  Ganancia bruta: ${Formatters.formatMoney(s.netGrossProfitCents, saleSym)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (s.netGrossProfitCents >= 0L) nexo.profit else nexo.loss,
+                  )
+                }
               }
             }
           }
@@ -598,7 +611,11 @@ fun SalesScreen(
       },
       onCreateMissingProduct = { missingCode ->
         showPosScanner = false
-        onBarcodeNotFoundCreateProduct(missingCode)
+        if (isSeller) {
+          onMessage("Producto $missingCode no encontrado en catálogo.")
+        } else {
+          onBarcodeNotFoundCreateProduct(missingCode)
+        }
       },
     )
   }
@@ -617,6 +634,8 @@ fun SalesScreen(
       paymentAccounts = state.paymentAccounts,
       cashDenominations = matchingDenominations,
       isBusy = isBusy,
+      requireAdminForDiscount = isSeller,
+      onVerifyAdminPassword = onVerifyAdminPassword,
       onDismiss = { showCheckoutDialog = false },
       onConfirm = { discountCents, method, amountPaidCents, notes, customerName, paymentAccountId ->
         onConfirmSale(discountCents, method, amountPaidCents, notes, customerName, paymentAccountId) {
@@ -759,11 +778,13 @@ fun SalesScreen(
               style = MaterialTheme.typography.titleMedium,
               fontWeight = FontWeight.Bold,
             )
-            Text(
-              text = "Ganancia bruta est.: ${Formatters.formatMoney(estGross, sym)}",
-              style = MaterialTheme.typography.bodySmall,
-              color = if (estGross >= 0L) nexo.profit else nexo.loss,
-            )
+            if (!isSeller) {
+              Text(
+                text = "Ganancia bruta est.: ${Formatters.formatMoney(estGross, sym)}",
+                style = MaterialTheme.typography.bodySmall,
+                color = if (estGross >= 0L) nexo.profit else nexo.loss,
+              )
+            }
           }
           Button(
             onClick = {
@@ -795,6 +816,7 @@ fun SalesScreen(
       onPrintTicket = { showTicketPreview = true },
       canRecordReturn = canWrite,
       onRequestReturn = { returnDialogTarget = sale },
+      hideProfit = isSeller,
     )
   }
 

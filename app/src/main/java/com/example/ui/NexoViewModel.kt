@@ -37,6 +37,7 @@ import com.example.data.local.PrinterTextEncoding
 import com.example.data.local.ProductEntity
 import com.example.data.local.PurchaseWithItems
 import com.example.data.local.SaleWithItems
+import com.example.data.local.UserAccountEntity
 import com.example.data.local.WorkShiftEntity
 import com.example.data.pdf.PdfGenerator
 import com.example.data.pdf.ReportPayload
@@ -77,12 +78,20 @@ sealed interface AuthGateState {
     val ownerName: String,
     val usernameHint: String = "admin",
   ) : AuthGateState
-  data class Authenticated(val username: String) : AuthGateState
+  data class Authenticated(
+    val username: String,
+    val role: String = "ADMIN",
+    val displayName: String = username,
+  ) : AuthGateState {
+    val isSeller: Boolean get() = role.equals("SELLER", ignoreCase = true)
+    val isAdmin: Boolean get() = !isSeller
+  }
 }
 
 data class NexoAppState(
   val authState: AuthGateState = AuthGateState.Loading,
   val config: BusinessConfigEntity? = null,
+  val users: List<UserAccountEntity> = emptyList(),
   val licenseStatus: LicenseStatus = LicenseStatus.Trial(0L, 0L, 7),
   val products: List<ProductEntity> = emptyList(),
   val movements: List<InventoryMovementEntity> = emptyList(),
@@ -102,6 +111,8 @@ data class NexoAppState(
   val systemNotificationsEnabled: Boolean = true,
   val notificationPermissionRequested: Boolean = false,
 ) {
+  val isSeller: Boolean get() = (authState as? AuthGateState.Authenticated)?.isSeller == true
+  val isAdmin: Boolean get() = !isSeller
   val hasMovements: Boolean
     get() = sales.isNotEmpty() || purchases.isNotEmpty() || expenses.isNotEmpty() ||
       movements.isNotEmpty() || cashMovements.isNotEmpty()
@@ -147,7 +158,7 @@ class NexoViewModel(
     repository.movementsFlow,
     repository.usersFlow,
   ) { config, username, products, movements, users ->
-    Penta(config, username, products, movements, users.firstOrNull()?.username ?: "admin")
+    Penta(config, username, products, movements, users)
   }
 
   private val financeDataFlow = combine(
@@ -239,10 +250,22 @@ class NexoViewModel(
   ) { base, fin, aud, runtimeMeta ->
     val config = base.first
     val loggedUser = base.second
+    val users = base.fifth
+    val activeAccount = loggedUser?.let { uname ->
+      users.firstOrNull { it.username.equals(uname, ignoreCase = true) && it.isActive }
+    }
+    val loginHint = users.firstOrNull { it.role.equals("ADMIN", ignoreCase = true) && it.isActive }?.username
+      ?: users.firstOrNull { it.isActive }?.username
+      ?: "admin"
     val authState = when {
       config == null -> AuthGateState.NeedsSetup
-      loggedUser.isNullOrBlank() -> AuthGateState.NeedsLogin(config.businessName, config.ownerName, base.fifth)
-      else -> AuthGateState.Authenticated(loggedUser)
+      loggedUser.isNullOrBlank() || activeAccount == null ->
+        AuthGateState.NeedsLogin(config.businessName, config.ownerName, loginHint)
+      else -> AuthGateState.Authenticated(
+        username = activeAccount.username,
+        role = activeAccount.role,
+        displayName = activeAccount.displayName.ifBlank { activeAccount.username },
+      )
     }
     val licenseStatus = repository.evaluateLicense(
       config = config,
@@ -254,6 +277,7 @@ class NexoViewModel(
     NexoAppState(
       authState = authState,
       config = config,
+      users = users,
       licenseStatus = licenseStatus,
       products = base.third,
       movements = base.fourth,
@@ -314,6 +338,7 @@ class NexoViewModel(
 
   /** Procesa un código leído por la pistola OTG (HID). */
   fun handleHardwareScan(code: String) {
+    if (appState.value.isSeller && currentRoute != "sales") return
     val product = appState.value.products.firstOrNull {
       it.code.equals(code, ignoreCase = true)
     }
@@ -634,8 +659,102 @@ class NexoViewModel(
     }
   }
 
+  private fun requireAdminAccess(actionLabel: String = "Esta función"): Boolean {
+    if (appState.value.isSeller) {
+      notify("$actionLabel solo está disponible para el administrador.")
+      return false
+    }
+    return true
+  }
+
+  private fun reconcileSaleCartsWithStock(stockMap: Map<Long, Double>): List<String> {
+    val tabs = _saleCartTabs.value
+    if (tabs.all { it.items.isEmpty() }) return emptyList()
+    val notes = mutableListOf<String>()
+    val updatedTabs = tabs.map { tab ->
+      if (tab.items.isEmpty()) return@map tab
+      val nextItems = mutableListOf<SaleCartEntry>()
+      for (entry in tab.items) {
+        val avail = stockMap[entry.product.id] ?: entry.product.stock
+        if (avail <= 0.0001) {
+          notes += "${entry.product.name} quitado de ${tab.label} (agotado)"
+        } else if (entry.quantity > avail + 0.0001) {
+          nextItems += entry.copy(
+            product = entry.product.copy(stock = avail),
+            quantity = avail,
+          )
+          notes += "${entry.product.name} ajustado a ${Formatters.formatQuantity(avail)} en ${tab.label}"
+        } else {
+          nextItems += entry.copy(product = entry.product.copy(stock = avail))
+        }
+      }
+      tab.copy(items = nextItems)
+    }
+    _saleCartTabs.value = updatedTabs
+    val activeIdx = _activeSaleCartIndex.value.coerceIn(0, updatedTabs.lastIndex)
+    _activeSaleCartIndex.value = activeIdx
+    _saleCart.value = updatedTabs[activeIdx].items
+    return notes
+  }
+
   suspend fun verifyAdminPassword(password: String): Boolean {
     return repository.verifyAdminPassword(password)
+  }
+
+  fun createSellerUser(
+    displayName: String,
+    username: String,
+    password: String,
+    onDone: () -> Unit = {},
+  ) {
+    if (!requireAdminAccess("Crear vendedores")) return
+    if (_isBusy.value) return
+    viewModelScope.launch {
+      _isBusy.value = true
+      try {
+        repository.createSellerUser(displayName, username, password)
+          .onSuccess {
+            notify("Vendedor ${it.displayName} creado")
+            onDone()
+          }
+          .onFailure { notify(it.message ?: "No se pudo crear el vendedor") }
+      } finally {
+        _isBusy.value = false
+      }
+    }
+  }
+
+  fun setUserActive(userId: Long, active: Boolean) {
+    if (!requireAdminAccess("Administrar usuarios")) return
+    if (_isBusy.value) return
+    viewModelScope.launch {
+      _isBusy.value = true
+      try {
+        repository.setUserActive(userId, active)
+          .onSuccess { notify(if (active) "Usuario reactivado" else "Usuario desactivado") }
+          .onFailure { notify(it.message ?: "No se pudo actualizar el usuario") }
+      } finally {
+        _isBusy.value = false
+      }
+    }
+  }
+
+  fun resetUserPassword(userId: Long, newPassword: String, onDone: () -> Unit = {}) {
+    if (!requireAdminAccess("Restablecer contraseñas")) return
+    if (_isBusy.value) return
+    viewModelScope.launch {
+      _isBusy.value = true
+      try {
+        repository.resetUserPassword(userId, newPassword)
+          .onSuccess {
+            notify("Contraseña actualizada")
+            onDone()
+          }
+          .onFailure { notify(it.message ?: "No se pudo actualizar la contraseña") }
+      } finally {
+        _isBusy.value = false
+      }
+    }
   }
 
   fun createTempCameraUri(): Pair<Uri, File>? {
@@ -681,6 +800,7 @@ class NexoViewModel(
   }
 
   fun addCategory(name: String, onDone: () -> Unit = {}) {
+    if (!requireAdminAccess("Gestionar categorías")) return
     viewModelScope.launch {
       repository.addSavedCategory(name)
         .onSuccess { onDone() }
@@ -689,6 +809,7 @@ class NexoViewModel(
   }
 
   fun renameCategory(oldName: String, newName: String, onDone: () -> Unit = {}) {
+    if (!requireAdminAccess("Gestionar categorías")) return
     if (_isBusy.value) return
     viewModelScope.launch {
       _isBusy.value = true
@@ -703,6 +824,7 @@ class NexoViewModel(
   }
 
   fun removeCategory(name: String, onDone: () -> Unit = {}) {
+    if (!requireAdminAccess("Gestionar categorías")) return
     if (_isBusy.value) return
     viewModelScope.launch {
       _isBusy.value = true
@@ -738,6 +860,7 @@ class NexoViewModel(
     keepExistingImageWhenNull: Boolean = true,
     onSaved: () -> Unit,
   ) {
+    if (!requireAdminAccess("Gestionar inventario")) return
     if (_isBusy.value) return
     val user = (appState.value.authState as? AuthGateState.Authenticated)?.username ?: "admin"
     viewModelScope.launch {
@@ -781,6 +904,7 @@ class NexoViewModel(
     imagePath: String? = null,
     onCreated: (ProductEntity) -> Unit,
   ) {
+    if (!requireAdminAccess("Crear productos")) return
     if (_isBusy.value) return
     val user = (appState.value.authState as? AuthGateState.Authenticated)?.username ?: "admin"
     viewModelScope.launch {
@@ -816,6 +940,7 @@ class NexoViewModel(
     newSalePriceCents: Long,
     onUpdated: (ProductEntity) -> Unit = {},
   ) {
+    if (!requireAdminAccess("Cambiar precios")) return
     if (_isBusy.value) return
     viewModelScope.launch {
       _isBusy.value = true
@@ -836,6 +961,7 @@ class NexoViewModel(
   }
 
   fun setProductActive(productId: Long, active: Boolean, onDone: () -> Unit = {}) {
+    if (!requireAdminAccess("Archivar o reactivar productos")) return
     if (_isBusy.value) return
     viewModelScope.launch {
       _isBusy.value = true
@@ -859,6 +985,7 @@ class NexoViewModel(
     note: String,
     onDone: () -> Unit,
   ) {
+    if (!requireAdminAccess("Ajustar inventario")) return
     if (_isBusy.value) return
     val product = appState.value.products.firstOrNull { it.id == productId } ?: return
     val delta = newStock - product.stock
@@ -877,7 +1004,9 @@ class NexoViewModel(
           reason = "$reason${if (note.isBlank()) "" else " - ${note.trim()}"}",
           performedBy = user,
         ).onSuccess {
-          notify("Ajuste registrado: $reason")
+          val cartNotes = reconcileSaleCartsWithStock(repository.getStockSnapshot())
+          val suffix = if (cartNotes.isNotEmpty()) " • ${cartNotes.take(2).joinToString("; ")}" else ""
+          notify("Ajuste registrado: $reason$suffix")
           onDone()
         }.onFailure {
           notify(it.message ?: "No se pudo registrar el ajuste")
@@ -897,6 +1026,7 @@ class NexoViewModel(
     note: String,
     onDone: () -> Unit,
   ) {
+    if (!requireAdminAccess("Registrar bajas")) return
     if (_isBusy.value) return
     val product = appState.value.products.firstOrNull { it.id == productId } ?: return
     if (quantity <= 0.0 || quantity > product.stock + 0.0001) {
@@ -917,7 +1047,9 @@ class NexoViewModel(
           referenceType = "CUADRE_TURNO",
           referenceId = shiftId,
         ).onSuccess {
-          notify("Baja registrada y descontada del inventario")
+          val cartNotes = reconcileSaleCartsWithStock(repository.getStockSnapshot())
+          val suffix = if (cartNotes.isNotEmpty()) " • ${cartNotes.take(2).joinToString("; ")}" else ""
+          notify("Baja registrada y descontada del inventario$suffix")
           onDone()
         }.onFailure {
           notify(it.message ?: "No se pudo registrar la baja")
@@ -939,6 +1071,7 @@ class NexoViewModel(
     newSalePriceCents: Long? = null,
     onDone: () -> Unit,
   ) {
+    if (!requireAdminAccess("Movimientos de inventario")) return
     if (_isBusy.value) return
     val user = (appState.value.authState as? AuthGateState.Authenticated)?.username ?: "admin"
     viewModelScope.launch {
@@ -955,10 +1088,11 @@ class NexoViewModel(
           timestamp = timestamp,
           newSalePriceCents = newSalePriceCents,
         ).onSuccess {
-          notify(
-            if (newSalePriceCents != null) "Movimiento y precio de venta actualizados"
-            else "Movimiento de inventario registrado"
-          )
+          val cartNotes = reconcileSaleCartsWithStock(repository.getStockSnapshot())
+          val baseMsg = if (newSalePriceCents != null) "Movimiento y precio de venta actualizados"
+          else "Movimiento de inventario registrado"
+          val suffix = if (cartNotes.isNotEmpty()) " • ${cartNotes.take(2).joinToString("; ")}" else ""
+          notify("$baseMsg$suffix")
           onDone()
         }.onFailure {
           notify(it.message ?: "No se pudo registrar el movimiento")
@@ -1191,8 +1325,12 @@ class NexoViewModel(
           } else {
             closeSaleCart(0)
           }
+          val cartNotes = reconcileSaleCartsWithStock(repository.getStockSnapshot())
           _lastCompletedSale.value = sale
-          val depletedNotice = if (depletedNames.isNotEmpty()) {
+          val depletedNotice = if (cartNotes.isNotEmpty()) {
+            " • ${cartNotes.take(2).joinToString("; ")}" +
+              if (cartNotes.size > 2) " (+${cartNotes.size - 2})" else ""
+          } else if (depletedNames.isNotEmpty()) {
             " • Agotado: ${depletedNames.take(3).joinToString(", ")}" +
               if (depletedNames.size > 3) " (+${depletedNames.size - 3})" else ""
           } else {
@@ -1283,6 +1421,7 @@ class NexoViewModel(
     notes: String,
     onDone: () -> Unit,
   ) {
+    if (!requireAdminAccess("Registrar compras")) return
     if (_isBusy.value) return
     val lines = _purchaseCart.value.map { PurchaseCartLine(it.product.id, it.quantity, it.unitCostCents) }
     val user = (appState.value.authState as? AuthGateState.Authenticated)?.username ?: "admin"
@@ -1298,6 +1437,7 @@ class NexoViewModel(
           performedBy = user,
         ).onSuccess { purchaseId ->
           _purchaseCart.value = emptyList()
+          reconcileSaleCartsWithStock(repository.getStockSnapshot())
           val fullPurchase = runCatching { repository.getPurchaseWithItems(purchaseId) }.getOrNull()
           if (fullPurchase != null) {
             _lastCompletedPurchase.value = fullPurchase
@@ -1314,6 +1454,7 @@ class NexoViewModel(
   }
 
   fun markPurchaseAsPaid(purchaseId: Long, method: PaymentMethod, onDone: () -> Unit = {}) {
+    if (!requireAdminAccess("Pagar compras")) return
     if (_isBusy.value) return
     val user = (appState.value.authState as? AuthGateState.Authenticated)?.username ?: "admin"
     viewModelScope.launch {
@@ -1369,6 +1510,7 @@ class NexoViewModel(
     paymentMethod: PaymentMethod = PaymentMethod.CASH,
     onDone: () -> Unit,
   ) {
+    if (!requireAdminAccess("Movimientos manuales de caja")) return
     if (_isBusy.value) return
     val user = (appState.value.authState as? AuthGateState.Authenticated)?.username ?: "admin"
     viewModelScope.launch {
@@ -1413,6 +1555,7 @@ class NexoViewModel(
     stockAdjustments: List<ShiftStockAdjustment> = emptyList(),
     onDone: () -> Unit,
   ) {
+    if (!requireAdminAccess("Cerrar turno")) return
     if (_isBusy.value) return
     val user = (appState.value.authState as? AuthGateState.Authenticated)?.username ?: "admin"
     viewModelScope.launch {
@@ -1428,7 +1571,11 @@ class NexoViewModel(
           reportedTransferCents = reportedTransferCents,
           stockAdjustments = stockAdjustments,
         )
-          .onSuccess { notify("Turno cerrado y cuadre guardado"); onDone() }
+          .onSuccess {
+            reconcileSaleCartsWithStock(repository.getStockSnapshot())
+            notify("Turno cerrado y cuadre guardado")
+            onDone()
+          }
           .onFailure { notify(it.message ?: "No se pudo cerrar el turno") }
       } finally {
         _isBusy.value = false
@@ -1437,6 +1584,7 @@ class NexoViewModel(
   }
 
   fun reopenLastShift(shiftId: Long, onDone: () -> Unit = {}) {
+    if (!requireAdminAccess("Reabrir turnos")) return
     if (_isBusy.value) return
     val user = (appState.value.authState as? AuthGateState.Authenticated)?.username ?: "admin"
     viewModelScope.launch {
@@ -1444,6 +1592,7 @@ class NexoViewModel(
       try {
         repository.reopenLastShift(shiftId, user)
           .onSuccess {
+            reconcileSaleCartsWithStock(repository.getStockSnapshot())
             notify("Turno #$shiftId reabierto correctamente")
             onDone()
           }
@@ -1455,6 +1604,7 @@ class NexoViewModel(
   }
 
   fun updateOpeningCashBalance(newBalanceCents: Long, onDone: () -> Unit) {
+    if (!requireAdminAccess("Ajustar saldo inicial")) return
     if (_isBusy.value) return
     val user = (appState.value.authState as? AuthGateState.Authenticated)?.username ?: "admin"
     viewModelScope.launch {
@@ -1483,6 +1633,7 @@ class NexoViewModel(
     reportFooterNote: String,
     inventoryValuationMethod: String,
   ) {
+    if (!requireAdminAccess("Configuración del negocio")) return
     if (_isBusy.value) return
     viewModelScope.launch {
       _isBusy.value = true
@@ -1505,6 +1656,7 @@ class NexoViewModel(
   }
 
   fun changePassword(currentPassword: String, newPassword: String, onDone: () -> Unit) {
+    if (!requireAdminAccess("Cambiar contraseña del administrador")) return
     if (_isBusy.value) return
     viewModelScope.launch {
       _isBusy.value = true
@@ -1522,6 +1674,7 @@ class NexoViewModel(
   }
 
   fun requestLicenseCode(onRequested: (Int) -> Unit) {
+    if (!requireAdminAccess("Licencia")) return
     if (_isBusy.value) return
     viewModelScope.launch {
       _isBusy.value = true
@@ -1539,6 +1692,7 @@ class NexoViewModel(
   }
 
   fun activateLicenseCode(number: Int, pastedCode: String, onActivated: () -> Unit) {
+    if (!requireAdminAccess("Licencia")) return
     if (_isBusy.value) return
     viewModelScope.launch {
       _isBusy.value = true
@@ -1557,6 +1711,7 @@ class NexoViewModel(
 
   // PDF Generation, Sharing, Printing & Saving
   fun buildReportPayload(type: ReportType, fromMs: Long, toMs: Long): ReportPayload? {
+    if (appState.value.isSeller) return null
     val state = appState.value
     val cfg = state.config ?: return null
     return pdfGenerator.buildReportPayload(
@@ -1607,6 +1762,7 @@ class NexoViewModel(
   }
 
   fun printPurchaseTicket(purchase: PurchaseWithItems) {
+    if (!requireAdminAccess("Entradas de mercancía")) return
     val config = appState.value.config ?: return
     viewModelScope.launch {
       _isBusy.value = true
@@ -1624,6 +1780,7 @@ class NexoViewModel(
   }
 
   fun sharePurchasePdf(purchase: PurchaseWithItems) {
+    if (!requireAdminAccess("Entradas de mercancía")) return
     val cfg = appState.value.config ?: return
     viewModelScope.launch {
       _isBusy.value = true
@@ -1639,6 +1796,7 @@ class NexoViewModel(
   }
 
   fun savePurchasePdfToUri(context: Context, uri: Uri, purchase: PurchaseWithItems) {
+    if (!requireAdminAccess("Entradas de mercancía")) return
     val cfg = appState.value.config ?: return
     viewModelScope.launch {
       _isBusy.value = true
@@ -1659,6 +1817,7 @@ class NexoViewModel(
   }
 
   fun printPurchasePdf(activityContext: Context, purchase: PurchaseWithItems) {
+    if (!requireAdminAccess("Entradas de mercancía")) return
     val cfg = appState.value.config ?: return
     viewModelScope.launch {
       _isBusy.value = true
@@ -1700,6 +1859,7 @@ class NexoViewModel(
   }
 
   fun printShiftTicket(shiftId: Long) {
+    if (!requireAdminAccess("Cierre de turno")) return
     viewModelScope.launch {
       _isBusy.value = true
       try {
@@ -1718,6 +1878,7 @@ class NexoViewModel(
   }
 
   fun saveShiftPdfToUri(context: Context, uri: Uri, shiftId: Long) {
+    if (!requireAdminAccess("Cierre de turno")) return
     val st = appState.value
     val cfg = st.config ?: return
     viewModelScope.launch {
@@ -1749,6 +1910,7 @@ class NexoViewModel(
   }
 
   fun shareShiftPdf(shiftId: Long) {
+    if (!requireAdminAccess("Cierre de turno")) return
     val st = appState.value
     val cfg = st.config ?: return
     viewModelScope.launch {
@@ -1833,6 +1995,7 @@ class NexoViewModel(
   }
 
   fun printInventoryStockTicket() {
+    if (!requireAdminAccess("Inventario")) return
     val st = appState.value
     val config = st.config ?: return
     viewModelScope.launch {
@@ -1852,6 +2015,7 @@ class NexoViewModel(
   }
 
   fun shareAvailableInventoryPdf() {
+    if (!requireAdminAccess("Inventario")) return
     val st = appState.value
     val cfg = st.config ?: return
     viewModelScope.launch {
@@ -1868,6 +2032,7 @@ class NexoViewModel(
   }
 
   fun saveAvailableInventoryPdfToUri(context: Context, uri: Uri) {
+    if (!requireAdminAccess("Inventario")) return
     val st = appState.value
     val cfg = st.config ?: return
     viewModelScope.launch {
@@ -1889,6 +2054,7 @@ class NexoViewModel(
   }
 
   fun printAvailableInventoryPdf(activityContext: Context) {
+    if (!requireAdminAccess("Inventario")) return
     val st = appState.value
     val cfg = st.config ?: return
     viewModelScope.launch {
@@ -1920,6 +2086,7 @@ class NexoViewModel(
   }
 
   fun shareReportPdf(payload: ReportPayload) {
+    if (!requireAdminAccess("Informes")) return
     viewModelScope.launch {
       _isBusy.value = true
       try {
@@ -1934,6 +2101,7 @@ class NexoViewModel(
   }
 
   fun printReportPdf(activityContext: Context, payload: ReportPayload) {
+    if (!requireAdminAccess("Informes")) return
     viewModelScope.launch {
       _isBusy.value = true
       try {
@@ -1948,6 +2116,7 @@ class NexoViewModel(
   }
 
   fun saveReportPdfToUri(context: Context, uri: Uri, payload: ReportPayload) {
+    if (!requireAdminAccess("Informes")) return
     viewModelScope.launch {
       _isBusy.value = true
       try {
@@ -1968,6 +2137,7 @@ class NexoViewModel(
 
   // Backup Export & Verified Restore (ZIP + JSON backwards compatibility)
   fun exportBackupToUri(context: Context, uri: Uri) {
+    if (!requireAdminAccess("Copias de seguridad")) return
     if (_isBusy.value) return
     viewModelScope.launch {
       _isBusy.value = true
@@ -1987,6 +2157,7 @@ class NexoViewModel(
   }
 
   fun inspectBackupUri(context: Context, uri: Uri) {
+    if (!requireAdminAccess("Copias de seguridad")) return
     if (_isBusy.value) return
     viewModelScope.launch {
       _isBusy.value = true
@@ -2049,6 +2220,7 @@ class NexoViewModel(
   }
 
   fun confirmBackupRestore() {
+    if (!requireAdminAccess("Copias de seguridad")) return
     val preview = _pendingBackupPreview.value ?: return
     if (_isBusy.value) return
     viewModelScope.launch {
@@ -2095,6 +2267,7 @@ class NexoViewModel(
     isCoin: Boolean,
     onDone: () -> Unit,
   ) {
+    if (!requireAdminAccess("Denominaciones")) return
     if (_isBusy.value) return
     viewModelScope.launch {
       _isBusy.value = true
@@ -2112,6 +2285,7 @@ class NexoViewModel(
   }
 
   fun deleteCashDenomination(id: Long) {
+    if (!requireAdminAccess("Denominaciones")) return
     if (_isBusy.value) return
     viewModelScope.launch {
       _isBusy.value = true
@@ -2132,6 +2306,7 @@ class NexoViewModel(
     notes: String,
     onDone: () -> Unit,
   ) {
+    if (!requireAdminAccess("Cuadre de caja")) return
     if (_isBusy.value) return
     val user = (appState.value.authState as? AuthGateState.Authenticated)?.username ?: "admin"
     viewModelScope.launch {
@@ -2162,6 +2337,7 @@ class NexoViewModel(
     notes: String,
     onDone: () -> Unit,
   ) {
+    if (!requireAdminAccess("Cuadre de inventario")) return
     if (_isBusy.value) return
     val user = (appState.value.authState as? AuthGateState.Authenticated)?.username ?: "admin"
     viewModelScope.launch {
@@ -2192,6 +2368,7 @@ class NexoViewModel(
     keepExistingQrWhenNull: Boolean,
     onDone: () -> Unit,
   ) {
+    if (!requireAdminAccess("Cuentas de cobro")) return
     if (_isBusy.value) return
     viewModelScope.launch {
       _isBusy.value = true
@@ -2220,6 +2397,7 @@ class NexoViewModel(
   }
 
   fun deletePaymentAccount(id: Long) {
+    if (!requireAdminAccess("Cuentas de cobro")) return
     if (_isBusy.value) return
     viewModelScope.launch {
       _isBusy.value = true

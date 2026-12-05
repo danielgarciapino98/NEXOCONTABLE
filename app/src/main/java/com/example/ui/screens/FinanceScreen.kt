@@ -176,6 +176,15 @@ fun FinanceScreen(
   onOpenAudits: (initialTab: Int) -> Unit = {},
   onMessage: (String) -> Unit = {},
 ) {
+  if (state.isSeller) {
+    SellerShiftExpensesScreen(
+      state = state,
+      activeShift = activeShift,
+      isBusy = isBusy,
+      onRecordExpense = onRecordExpense,
+    )
+    return
+  }
   UnifiedFinanceScreen(
     state = state,
     purchaseCart = purchaseCart,
@@ -208,6 +217,148 @@ fun FinanceScreen(
     onOpenAudits = onOpenAudits,
     onMessage = onMessage,
   )
+}
+
+@Composable
+private fun SellerShiftExpensesScreen(
+  state: NexoAppState,
+  activeShift: WorkShiftEntity?,
+  isBusy: Boolean,
+  onRecordExpense: (
+    category: ExpenseCategory,
+    concept: String,
+    amountCents: Long,
+    dateMs: Long,
+    method: PaymentMethod,
+    notes: String,
+    onDone: () -> Unit,
+  ) -> Unit,
+) {
+  val nexo = LocalNexoColors.current
+  val sym = state.config?.currencySymbol ?: "CUP "
+  val df = state.config?.dateFormatPattern ?: "dd/MM/yyyy"
+  val canWrite = state.licenseStatus.canWrite
+  var showNewExpense by remember { mutableStateOf(false) }
+  var showExpenseHistory by remember { mutableStateOf(false) }
+
+  val shiftExpenses = remember(state.expenses, activeShift?.id) {
+    activeShift?.let { sh -> state.expenses.filter { it.shiftId == sh.id } }.orEmpty()
+  }
+
+  LazyColumn(
+    modifier = Modifier.fillMaxSize().testTag("seller_expenses_list"),
+    contentPadding = PaddingValues(16.dp),
+    verticalArrangement = Arrangement.spacedBy(12.dp),
+  ) {
+    item {
+      Card(
+        shape = MaterialTheme.shapes.medium,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, nexo.cardBorder),
+      ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+          Text("Gastos del turno", style = MaterialTheme.typography.titleMedium)
+          Text(
+            text = if (activeShift != null) {
+              "Turno #${activeShift.id} • ${shiftExpenses.size} gastos registrados en este turno."
+            } else {
+              "Abre un turno en Inicio para poder registrar gastos."
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            if (canWrite) {
+              Button(
+                onClick = { showNewExpense = true },
+                enabled = !isBusy && activeShift != null,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("seller_new_expense_button"),
+              ) {
+                Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Registrar gasto", maxLines = 1, softWrap = false)
+              }
+            }
+            OutlinedButton(
+              onClick = { showExpenseHistory = true },
+              enabled = !isBusy,
+              contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+              modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("seller_expense_history_button"),
+            ) {
+              Icon(Icons.Outlined.ReceiptLong, contentDescription = null, modifier = Modifier.size(16.dp))
+              Spacer(Modifier.width(4.dp))
+              Text("Ver todos (${shiftExpenses.size})", maxLines = 1, softWrap = false)
+            }
+          }
+        }
+      }
+    }
+
+    if (shiftExpenses.isEmpty()) {
+      item {
+        EmptyStateCard(
+          icon = Icons.Outlined.ReceiptLong,
+          title = "Sin gastos en este turno",
+          description = "Los gastos registrados durante el turno actual aparecerán aquí.",
+        )
+      }
+    } else {
+      items(shiftExpenses.distinctBy { it.id }, key = { it.id }) { exp ->
+        Card(
+          shape = MaterialTheme.shapes.small,
+          colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+          border = BorderStroke(1.dp, nexo.cardBorder),
+        ) {
+          Row(
+            modifier = Modifier.fillMaxWidth().padding(12.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+              Text(exp.concept, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+              Text(
+                text = "${exp.category} • ${exp.paymentMethod} • ${Formatters.formatDate(exp.expenseDate, df)}",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
+            Spacer(Modifier.width(8.dp))
+            Text(
+              text = "-${Formatters.formatMoney(exp.amountCents, sym)}",
+              style = MaterialTheme.typography.titleSmall,
+              fontWeight = FontWeight.Bold,
+              color = nexo.loss,
+            )
+          }
+        }
+      }
+    }
+  }
+
+  if (showNewExpense) {
+    NewExpenseDialog(
+      currencySymbol = sym,
+      dateFormat = df,
+      isBusy = isBusy,
+      onDismiss = { showNewExpense = false },
+      onConfirm = { category, concept, amount, dateMs, method, notes ->
+        onRecordExpense(category, concept, amount, dateMs, method, notes) { showNewExpense = false }
+      },
+    )
+  }
+
+  if (showExpenseHistory) {
+    ExpenseHistoryDialog(
+      expenses = shiftExpenses,
+      currencySymbol = sym,
+      dateFormat = df,
+      onDismiss = { showExpenseHistory = false },
+    )
+  }
 }
 
 @Composable

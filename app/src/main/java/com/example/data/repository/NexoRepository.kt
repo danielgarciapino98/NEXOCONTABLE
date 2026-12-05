@@ -9,6 +9,7 @@ import com.example.core.LicenseStatus
 import com.example.core.LicenseValidationResult
 import com.example.core.LicenseVerifier
 import com.example.core.PasswordHasher
+import com.example.core.evaluateShiftCuadre
 import com.example.data.local.AlertPrefsState
 import com.example.data.local.BusinessConfigEntity
 import com.example.data.local.CashAuditEntity
@@ -148,7 +149,7 @@ class NexoRepository(
   }
 
   val businessConfigFlow: Flow<BusinessConfigEntity?> = configDao.observeConfig()
-  val usersFlow = userDao.observeUsers()
+  val usersFlow = userDao.observeAllUsers()
   val productsFlow: Flow<List<ProductEntity>> = productDao.observeActiveProducts()
   val archivedProductsFlow: Flow<List<ProductEntity>> = productDao.observeArchivedProducts()
   val movementsFlow: Flow<List<InventoryMovementEntity>> = movementDao.observeAll()
@@ -264,6 +265,7 @@ class NexoRepository(
 
     val now = System.currentTimeMillis()
     db.withTransaction {
+      var excessUnits = 0.0
       if (stockAdjustments.isNotEmpty()) {
         for (adj in stockAdjustments) {
           val product = productDao.getById(adj.productId) ?: continue
@@ -272,6 +274,7 @@ class NexoRepository(
           }
           val delta = adj.realStock - product.stock
           if (abs(delta) < 0.0001) continue
+          if (delta > 0.0001) excessUnits += delta
           val cleanFinal = if (abs(adj.realStock) < 0.0001) 0.0 else adj.realStock
           val movementType = if (delta < 0.0) MovementType.LOSS else MovementType.ADJUSTMENT
           val movementReason = if (delta < 0.0) {
@@ -357,6 +360,14 @@ class NexoRepository(
         }
       }
 
+      val cuadreEval = evaluateShiftCuadre(
+        cashDiffCents = cashDifference,
+        transferDiffCents = transferDifference,
+        stockValueCents = stockDifferenceCents,
+        valuationMethod = valuationMethod,
+        excessUnits = excessUnits,
+      )
+
       val summary = JSONObject().apply {
         put("salesCashCents", salesCash)
         put("salesTransferCents", salesTransfer)
@@ -378,6 +389,9 @@ class NexoRepository(
         put("returnsTransferCents", returnsTransfer)
         put("valuationMethod", valuationMethod)
         put("stockDifferenceCents", stockDifferenceCents)
+        put("excessUnits", excessUnits)
+        put("netBalanceCents", cuadreEval.netBalanceCents)
+        put("isCompensated", cuadreEval.isCompensated)
         put("writeOffCents", writeOffCents)
         put("writeOffCount", writeOffMovements.size)
         put("writeOffUnits", writeOffUnits)
@@ -653,12 +667,15 @@ class NexoRepository(
     if (cleanUser.isEmpty() || password.isEmpty()) {
       throw BusinessRuleException("Ingresa usuario y contraseña o PIN.")
     }
-    val user = userDao.findByUsername(cleanUser)
+    val user = userDao.findAnyByUsername(cleanUser)
       ?: throw BusinessRuleException("Usuario o contraseña incorrectos.")
     val valid = withContext(Dispatchers.Default) {
       PasswordHasher.verify(password, user.passwordHash, user.passwordSalt)
     }
     if (!valid) throw BusinessRuleException("Usuario o contraseña incorrectos.")
+    if (!user.isActive) {
+      throw BusinessRuleException("Esta cuenta está desactivada. Pide al administrador que la reactive.")
+    }
     sessionPreferences.setLoggedInUser(user.username)
     user
   }
@@ -687,6 +704,59 @@ class NexoRepository(
     val hashed = withContext(Dispatchers.Default) { PasswordHasher.hash(newPassword) }
     userDao.update(admin.copy(passwordHash = hashed.hashBase64, passwordSalt = hashed.saltBase64))
   }
+
+  suspend fun createSellerUser(
+    displayName: String,
+    username: String,
+    password: String,
+  ): Result<UserAccountEntity> = runCatching {
+    val cleanName = displayName.trim()
+    val cleanUser = username.trim()
+    if (cleanName.isEmpty()) throw BusinessRuleException("Ingresa el nombre del vendedor.")
+    if (cleanUser.length < 3) throw BusinessRuleException("El usuario debe tener al menos 3 caracteres.")
+    if (cleanUser.any { it.isWhitespace() }) {
+      throw BusinessRuleException("El nombre de usuario no debe contener espacios.")
+    }
+    if (password.length < 4) {
+      throw BusinessRuleException("La contraseña o PIN debe tener al menos 4 caracteres.")
+    }
+    if (userDao.findAnyByUsername(cleanUser) != null) {
+      throw BusinessRuleException("Ya existe una cuenta con el usuario $cleanUser.")
+    }
+    val hashed = withContext(Dispatchers.Default) { PasswordHasher.hash(password) }
+    val now = System.currentTimeMillis()
+    val entity = UserAccountEntity(
+      username = cleanUser,
+      displayName = cleanName,
+      role = "SELLER",
+      passwordHash = hashed.hashBase64,
+      passwordSalt = hashed.saltBase64,
+      isActive = true,
+      createdAt = now,
+    )
+    val id = userDao.insert(entity)
+    entity.copy(id = id)
+  }
+
+  suspend fun setUserActive(userId: Long, active: Boolean): Result<Unit> = runCatching {
+    val user = userDao.getById(userId) ?: throw BusinessRuleException("Usuario no encontrado.")
+    if (user.role.equals("ADMIN", ignoreCase = true)) {
+      throw BusinessRuleException("No se puede desactivar la cuenta del administrador.")
+    }
+    userDao.update(user.copy(isActive = active))
+  }
+
+  suspend fun resetUserPassword(userId: Long, newPassword: String): Result<Unit> = runCatching {
+    if (newPassword.length < 4) {
+      throw BusinessRuleException("La nueva contraseña o PIN debe tener al menos 4 caracteres.")
+    }
+    val user = userDao.getById(userId) ?: throw BusinessRuleException("Usuario no encontrado.")
+    val hashed = withContext(Dispatchers.Default) { PasswordHasher.hash(newPassword) }
+    userDao.update(user.copy(passwordHash = hashed.hashBase64, passwordSalt = hashed.saltBase64))
+  }
+
+  suspend fun getStockSnapshot(): Map<Long, Double> =
+    productDao.getAllProducts().associate { it.id to it.stock }
 
   suspend fun updateBusinessSettings(
     businessName: String,

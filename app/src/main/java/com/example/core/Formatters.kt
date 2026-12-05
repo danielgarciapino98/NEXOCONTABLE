@@ -15,6 +15,60 @@ enum class DashboardPeriod(val label: String) {
   MONTH("Mes"),
 }
 
+enum class ShiftCuadreStatus {
+  EXACT,
+  COMPENSATED,
+  DISCREPANCY,
+}
+
+data class ShiftBalanceEvaluation(
+  val cashDiffCents: Long,
+  val transferDiffCents: Long,
+  val moneyDiffCents: Long,
+  val stockValueCents: Long,
+  val netBalanceCents: Long,
+  val status: ShiftCuadreStatus,
+  val isBalanced: Boolean,
+  val isCompensated: Boolean,
+  val isStockEvaluatedAtSalePrice: Boolean,
+)
+
+fun evaluateShiftCuadre(
+  cashDiffCents: Long,
+  transferDiffCents: Long,
+  stockValueCents: Long,
+  valuationMethod: String,
+  excessUnits: Double = 0.0,
+): ShiftBalanceEvaluation {
+  val moneyDiff = cashDiffCents + transferDiffCents
+  val netBalance = moneyDiff + stockValueCents
+  val atSalePrice = valuationMethod != "COST_PRICE"
+  val hasMoneyDiff = cashDiffCents != 0L || transferDiffCents != 0L
+  val isExact = !hasMoneyDiff && stockValueCents == 0L && abs(excessUnits) <= 0.0001
+  val isCompensated = !isExact &&
+    atSalePrice &&
+    moneyDiff > 0L &&
+    stockValueCents < 0L &&
+    abs(netBalance) <= 1L &&
+    excessUnits <= 0.0001
+  val status = when {
+    isExact -> ShiftCuadreStatus.EXACT
+    isCompensated -> ShiftCuadreStatus.COMPENSATED
+    else -> ShiftCuadreStatus.DISCREPANCY
+  }
+  return ShiftBalanceEvaluation(
+    cashDiffCents = cashDiffCents,
+    transferDiffCents = transferDiffCents,
+    moneyDiffCents = moneyDiff,
+    stockValueCents = stockValueCents,
+    netBalanceCents = netBalance,
+    status = status,
+    isBalanced = isExact || isCompensated,
+    isCompensated = isCompensated,
+    isStockEvaluatedAtSalePrice = atSalePrice,
+  )
+}
+
 data class CurrencyOption(
   val code: String,
   val symbol: String,
